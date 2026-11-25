@@ -1,0 +1,5 @@
+# Keep the (intentionally empty) environment/ dir in version control.
+# Harbor task discovery requires task_dir/environment/ to exist
+# (harbor/models/task/task.py:107) even when the task uses a prebuilt
+# docker_image and ships no Dockerfile. An empty dir is not tracked by git,
+# so this marker keeps the dir present on a fresh checkout.

@@ -1,0 +1,11 @@
+state_dir: /opt/orchestra-state
+log_dir: /opt/orchestra-logs
+default_timeout: 1500
+mode: 'orchestrate'
+turn_limit: 50
+soft_timeout: 1200
+retention_days: 90
+concurrency:
+  global: 6
+  per_session: 3
+auto_verify: false

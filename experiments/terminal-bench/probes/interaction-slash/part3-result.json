@@ -1,0 +1,382 @@
+{
+  "commands": [
+    {
+      "id": "slash-1",
+      "input": {
+        "id": "slash-1",
+        "type": "prompt",
+        "message": "/orch doctor"
+      },
+      "message": "/orch doctor",
+      "disposition": "handled",
+      "response": {
+        "id": "slash-1",
+        "type": "response",
+        "command": "prompt",
+        "success": true,
+        "data": {
+          "disposition": "handled"
+        }
+      },
+      "events": [
+        {
+          "type": "entry_appended",
+          "entry": {
+            "type": "custom",
+            "customType": "orchestra-command",
+            "data": {
+              "text": "/orch doctor"
+            },
+            "id": "ab68c735",
+            "parentId": "99e4ad3d",
+            "timestamp": "2026-10-11T03:19:39.360Z"
+          }
+        },
+        {
+          "type": "entry_appended",
+          "entry": {
+            "type": "custom",
+            "customType": "orchestra-output",
+            "data": {
+              "text": "dependency:PyYAML: ok :: version 6.0.3\nexecutable:orchestra: ok :: /usr/local/bin/orchestra\nconfig: ok :: /opt/orchestra-config/config.yaml\nagent_catalog: ok :: /opt/orchestra-config/agent-catalog.yaml\ndatabase: ok :: /opt/orchestra-state/orchestra.db\nlog_dir: ok :: /opt/orchestra-logs\nroles:enabled: ok :: 6 enabled roles configured\nharness:appsec: ok :: /root/.nvm/versions/node/v22.23.3/bin/pi\nharness:builder: ok :: /root/.nvm/versions/node/v22.23.3/bin/pi\nharness:intern: ok :: /root/.nvm/versions/node/v22.23.3/bin/pi\nharness:researcher: ok :: /root/.nvm/versions/node/v22.23.3/bin/pi\nharness:reviewer: ok :: /root/.nvm/versions/node/v22.23.3/bin/pi\nharness:verifier: ok :: /root/.nvm/versions/node/v22.23.3/bin/pi\nharness:any_usable: ok :: 6 usable enabled role harnesses"
+            },
+            "id": "45778e8c",
+            "parentId": "ab68c735",
+            "timestamp": "2026-10-11T03:19:39.630Z"
+          }
+        }
+      ]
+    },
+    {
+      "id": "slash-2",
+      "input": {
+        "id": "slash-2",
+        "type": "prompt",
+        "message": "/orch roles"
+      },
+      "message": "/orch roles",
+      "disposition": "handled",
+      "response": {
+        "id": "slash-2",
+        "type": "response",
+        "command": "prompt",
+        "success": true,
+        "data": {
+          "disposition": "handled"
+        }
+      },
+      "events": [
+        {
+          "type": "entry_appended",
+          "entry": {
+            "type": "custom",
+            "customType": "orchestra-command",
+            "data": {
+              "text": "/orch roles"
+            },
+            "id": "9e1d0315",
+            "parentId": "45778e8c",
+            "timestamp": "2026-10-11T03:19:39.882Z"
+          }
+        },
+        {
+          "type": "entry_appended",
+          "entry": {
+            "type": "custom",
+            "customType": "orchestra-output",
+            "data": {
+              "text": "Configured roles\nLegend: \u2713 enabled, \u2717 disabled, D default, A auto\n\n  \u2713  researcher [pi]\n      harness: pi\n      model: vllm/LOADED\n      skills: orch-researcher, researcher\n      env: HINDSIGHT4PI_AUTO_RECALL=0, HINDSIGHT4PI_AUTO_RETAIN=0\n\n  \u2713  builder [pi]\n      harness: pi\n      model: vllm/LOADED\n      skills: orch-builder, builder\n      env: HINDSIGHT4PI_AUTO_RECALL=0, HINDSIGHT4PI_AUTO_RETAIN=0\n\n  A  verifier [pi]\n      enabled: auto\n      dispatch: auto-only\n      harness: pi\n      model: vllm/LOADED\n      skills: orch-verifier, verifier\n      env: HINDSIGHT4PI_AUTO_RECALL=0, HINDSIGHT4PI_AUTO_RETAIN=0\n\n  \u2713  reviewer [pi]\n      harness: pi\n      model: vllm/LOADED\n      skills: reviewer\n      env: HINDSIGHT4PI_AUTO_RECALL=0, HINDSIGHT4PI_AUTO_RETAIN=0\n\n  \u2713  appsec [pi]\n      harness: pi\n      model: vllm/LOADED\n      skills: appsec\n      env: HINDSIGHT4PI_AUTO_RECALL=0, HINDSIGHT4PI_AUTO_RETAIN=0\n\n  D  intern [pi]\n      harness: pi\n      model: vllm/LOADED\n      env: HINDSIGHT4PI_AUTO_RECALL=0, HINDSIGHT4PI_AUTO_RETAIN=0\n\n  \u2717  critic [hermes]\n      harness: hermes\n      profile: mina\n      env: HINDSIGHT4PI_AUTO_RECALL=0, HINDSIGHT4PI_AUTO_RETAIN=0\n\n  \u2717  orchestrator []\n      skills: orch-orchestrator, orchestrator, planner\n\n  \u2717  planner [pi]\n      harness: pi\n      model: openai-codex/gpt-5.5\n      nested_dispatch_depth: 2\n      skills: planner\n      env: HINDSIGHT4PI_AUTO_RECALL=0, HINDSIGHT4PI_AUTO_RETAIN=0"
+            },
+            "id": "c2f9720e",
+            "parentId": "9e1d0315",
+            "timestamp": "2026-10-11T03:19:40.147Z"
+          }
+        }
+      ]
+    },
+    {
+      "id": "slash-3",
+      "input": {
+        "id": "slash-3",
+        "type": "prompt",
+        "message": "/orch on"
+      },
+      "message": "/orch on",
+      "disposition": "handled",
+      "response": {
+        "id": "slash-3",
+        "type": "response",
+        "command": "prompt",
+        "success": true,
+        "data": {
+          "disposition": "handled"
+        }
+      },
+      "events": [
+        {
+          "type": "entry_appended",
+          "entry": {
+            "type": "custom",
+            "customType": "orchestra-command",
+            "data": {
+              "text": "/orch on"
+            },
+            "id": "759970f1",
+            "parentId": "c2f9720e",
+            "timestamp": "2026-10-11T03:19:40.913Z"
+          }
+        },
+        {
+          "type": "extension_ui_request",
+          "id": "efb52ffc-5dec-4c5f-af44-bb2d617ed37c",
+          "method": "notify",
+          "message": "Orchestra tools enabled for this session.",
+          "notifyType": "info"
+        }
+      ]
+    },
+    {
+      "id": "slash-4",
+      "input": {
+        "id": "slash-4",
+        "type": "prompt",
+        "message": "/orch orchestrate"
+      },
+      "message": "/orch orchestrate",
+      "disposition": "handled",
+      "response": {
+        "id": "slash-4",
+        "type": "response",
+        "command": "prompt",
+        "success": true,
+        "data": {
+          "disposition": "handled"
+        }
+      },
+      "events": [
+        {
+          "type": "entry_appended",
+          "entry": {
+            "type": "custom",
+            "customType": "orchestra-command",
+            "data": {
+              "text": "/orch orchestrate"
+            },
+            "id": "ca5e2f04",
+            "parentId": "759970f1",
+            "timestamp": "2026-10-11T03:19:41.980Z"
+          }
+        },
+        {
+          "type": "extension_ui_request",
+          "id": "5c65cac3-cf9c-44e6-b7b6-5559b9a711ed",
+          "method": "notify",
+          "message": "Orchestra tools and orchestrator skill enabled for this session.",
+          "notifyType": "info"
+        }
+      ]
+    },
+    {
+      "id": "slash-5",
+      "input": {
+        "id": "slash-5",
+        "type": "prompt",
+        "message": "/orch off"
+      },
+      "message": "/orch off",
+      "disposition": "handled",
+      "response": {
+        "id": "slash-5",
+        "type": "response",
+        "command": "prompt",
+        "success": true,
+        "data": {
+          "disposition": "handled"
+        }
+      },
+      "events": [
+        {
+          "type": "entry_appended",
+          "entry": {
+            "type": "custom",
+            "customType": "orchestra-command",
+            "data": {
+              "text": "/orch off"
+            },
+            "id": "dbfda065",
+            "parentId": "ca5e2f04",
+            "timestamp": "2026-10-11T03:19:42.909Z"
+          }
+        },
+        {
+          "type": "extension_ui_request",
+          "id": "edb5d508-bdae-4bee-8063-30ee5916d9b3",
+          "method": "setWidget",
+          "widgetKey": "orchestra",
+          "widgetPlacement": "belowEditor"
+        },
+        {
+          "type": "extension_ui_request",
+          "id": "70ba5bb3-1d07-42d8-bd49-111bfbafa8e4",
+          "method": "notify",
+          "message": "Orchestra tools hidden for this session. Run /orch on to enable them again.",
+          "notifyType": "info"
+        }
+      ]
+    }
+  ],
+  "events": [
+    {
+      "type": "entry_appended",
+      "entry": {
+        "type": "custom",
+        "customType": "orchestra-command",
+        "data": {
+          "text": "/orch doctor"
+        },
+        "id": "ab68c735",
+        "parentId": "99e4ad3d",
+        "timestamp": "2026-10-11T03:19:39.360Z"
+      }
+    },
+    {
+      "type": "entry_appended",
+      "entry": {
+        "type": "custom",
+        "customType": "orchestra-output",
+        "data": {
+          "text": "dependency:PyYAML: ok :: version 6.0.3\nexecutable:orchestra: ok :: /usr/local/bin/orchestra\nconfig: ok :: /opt/orchestra-config/config.yaml\nagent_catalog: ok :: /opt/orchestra-config/agent-catalog.yaml\ndatabase: ok :: /opt/orchestra-state/orchestra.db\nlog_dir: ok :: /opt/orchestra-logs\nroles:enabled: ok :: 6 enabled roles configured\nharness:appsec: ok :: /root/.nvm/versions/node/v22.23.3/bin/pi\nharness:builder: ok :: /root/.nvm/versions/node/v22.23.3/bin/pi\nharness:intern: ok :: /root/.nvm/versions/node/v22.23.3/bin/pi\nharness:researcher: ok :: /root/.nvm/versions/node/v22.23.3/bin/pi\nharness:reviewer: ok :: /root/.nvm/versions/node/v22.23.3/bin/pi\nharness:verifier: ok :: /root/.nvm/versions/node/v22.23.3/bin/pi\nharness:any_usable: ok :: 6 usable enabled role harnesses"
+        },
+        "id": "45778e8c",
+        "parentId": "ab68c735",
+        "timestamp": "2026-10-11T03:19:39.630Z"
+      }
+    },
+    {
+      "type": "entry_appended",
+      "entry": {
+        "type": "custom",
+        "customType": "orchestra-command",
+        "data": {
+          "text": "/orch roles"
+        },
+        "id": "9e1d0315",
+        "parentId": "45778e8c",
+        "timestamp": "2026-10-11T03:19:39.882Z"
+      }
+    },
+    {
+      "type": "entry_appended",
+      "entry": {
+        "type": "custom",
+        "customType": "orchestra-output",
+        "data": {
+          "text": "Configured roles\nLegend: \u2713 enabled, \u2717 disabled, D default, A auto\n\n  \u2713  researcher [pi]\n      harness: pi\n      model: vllm/LOADED\n      skills: orch-researcher, researcher\n      env: HINDSIGHT4PI_AUTO_RECALL=0, HINDSIGHT4PI_AUTO_RETAIN=0\n\n  \u2713  builder [pi]\n      harness: pi\n      model: vllm/LOADED\n      skills: orch-builder, builder\n      env: HINDSIGHT4PI_AUTO_RECALL=0, HINDSIGHT4PI_AUTO_RETAIN=0\n\n  A  verifier [pi]\n      enabled: auto\n      dispatch: auto-only\n      harness: pi\n      model: vllm/LOADED\n      skills: orch-verifier, verifier\n      env: HINDSIGHT4PI_AUTO_RECALL=0, HINDSIGHT4PI_AUTO_RETAIN=0\n\n  \u2713  reviewer [pi]\n      harness: pi\n      model: vllm/LOADED\n      skills: reviewer\n      env: HINDSIGHT4PI_AUTO_RECALL=0, HINDSIGHT4PI_AUTO_RETAIN=0\n\n  \u2713  appsec [pi]\n      harness: pi\n      model: vllm/LOADED\n      skills: appsec\n      env: HINDSIGHT4PI_AUTO_RECALL=0, HINDSIGHT4PI_AUTO_RETAIN=0\n\n  D  intern [pi]\n      harness: pi\n      model: vllm/LOADED\n      env: HINDSIGHT4PI_AUTO_RECALL=0, HINDSIGHT4PI_AUTO_RETAIN=0\n\n  \u2717  critic [hermes]\n      harness: hermes\n      profile: mina\n      env: HINDSIGHT4PI_AUTO_RECALL=0, HINDSIGHT4PI_AUTO_RETAIN=0\n\n  \u2717  orchestrator []\n      skills: orch-orchestrator, orchestrator, planner\n\n  \u2717  planner [pi]\n      harness: pi\n      model: openai-codex/gpt-5.5\n      nested_dispatch_depth: 2\n      skills: planner\n      env: HINDSIGHT4PI_AUTO_RECALL=0, HINDSIGHT4PI_AUTO_RETAIN=0"
+        },
+        "id": "c2f9720e",
+        "parentId": "9e1d0315",
+        "timestamp": "2026-10-11T03:19:40.147Z"
+      }
+    },
+    {
+      "type": "entry_appended",
+      "entry": {
+        "type": "custom",
+        "customType": "orchestra-command",
+        "data": {
+          "text": "/orch on"
+        },
+        "id": "759970f1",
+        "parentId": "c2f9720e",
+        "timestamp": "2026-10-11T03:19:40.913Z"
+      }
+    },
+    {
+      "type": "extension_ui_request",
+      "id": "efb52ffc-5dec-4c5f-af44-bb2d617ed37c",
+      "method": "notify",
+      "message": "Orchestra tools enabled for this session.",
+      "notifyType": "info"
+    },
+    {
+      "type": "entry_appended",
+      "entry": {
+        "type": "custom",
+        "customType": "orchestra-command",
+        "data": {
+          "text": "/orch orchestrate"
+        },
+        "id": "ca5e2f04",
+        "parentId": "759970f1",
+        "timestamp": "2026-10-11T03:19:41.980Z"
+      }
+    },
+    {
+      "type": "extension_ui_request",
+      "id": "5c65cac3-cf9c-44e6-b7b6-5559b9a711ed",
+      "method": "notify",
+      "message": "Orchestra tools and orchestrator skill enabled for this session.",
+      "notifyType": "info"
+    },
+    {
+      "type": "entry_appended",
+      "entry": {
+        "type": "custom",
+        "customType": "orchestra-command",
+        "data": {
+          "text": "/orch off"
+        },
+        "id": "dbfda065",
+        "parentId": "ca5e2f04",
+        "timestamp": "2026-10-11T03:19:42.909Z"
+      }
+    },
+    {
+      "type": "extension_ui_request",
+      "id": "edb5d508-bdae-4bee-8063-30ee5916d9b3",
+      "method": "setWidget",
+      "widgetKey": "orchestra",
+      "widgetPlacement": "belowEditor"
+    },
+    {
+      "type": "extension_ui_request",
+      "id": "70ba5bb3-1d07-42d8-bd49-111bfbafa8e4",
+      "method": "notify",
+      "message": "Orchestra tools hidden for this session. Run /orch on to enable them again.",
+      "notifyType": "info"
+    }
+  ],
+  "db_snapshots": {
+    "initial": null,
+    "slash-3_before": null,
+    "slash-3_after": {
+      "session_id": "pi:01a128f9-2168-70d2-8f88-9155c12d3909",
+      "main_session_mode": "on",
+      "updated_at": "2026-10-11T03:19:41Z"
+    },
+    "slash-4_before": {
+      "session_id": "pi:01a128f9-2168-70d2-8f88-9155c12d3909",
+      "main_session_mode": "on",
+      "updated_at": "2026-10-11T03:19:41Z"
+    },
+    "slash-4_after": {
+      "session_id": "pi:01a128f9-2168-70d2-8f88-9155c12d3909",
+      "main_session_mode": "orchestrate",
+      "updated_at": "2026-10-11T03:19:42Z"
+    },
+    "slash-5_before": {
+      "session_id": "pi:01a128f9-2168-70d2-8f88-9155c12d3909",
+      "main_session_mode": "orchestrate",
+      "updated_at": "2026-10-11T03:19:42Z"
+    },
+    "slash-5_after": {
+      "session_id": "pi:01a128f9-2168-70d2-8f88-9155c12d3909",
+      "main_session_mode": "off",
+      "updated_at": "2026-10-11T03:19:43Z"
+    }
+  },
+  "session_id": "01a128f9-2168-70d2-8f88-9155c12d3909",
+  "error": null,
+  "stderr_tail": "",
+  "elapsed_seconds": 7.98
+}

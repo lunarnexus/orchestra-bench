@@ -778,10 +778,9 @@ def _refuse_symlinked_task_source(task_dir: Path) -> None:
 def prepare_visible_tasks_root(root: Path | str) -> Path:
     """Build the sanitized agent-visible copy of the task source.
 
-    Copies each task directory tree verbatim (task.yaml, PRD.md, Prompt.md,
-    fixture/, kb/, kb.md, and any other task files) so load_task() sees the
-    original task schema; evaluate/ (including solved/) stays exclusively in
-    the hidden evaluator source and generated __pycache__ is dropped.
+    Preserves task layout and runtime metadata for discovery and execution,
+    removes the evaluator field from task.yaml, and excludes evaluate/ and
+    generated __pycache__ directories.
     """
     source = _tasks_mount_source(root)
     target = Path(root) / VISIBLE_TASKS_BUILD_DIR
@@ -794,6 +793,10 @@ def prepare_visible_tasks_root(root: Path | str) -> Path:
             target / task.task_id,
             ignore=shutil.ignore_patterns("evaluate", "__pycache__"),
         )
+        metadata_path = target / task.task_id / "task.yaml"
+        metadata = yaml.safe_load(metadata_path.read_text(encoding="utf-8"))
+        metadata.pop("evaluator", None)
+        metadata_path.write_text(yaml.safe_dump(metadata, sort_keys=False), encoding="utf-8")
     return target
 
 

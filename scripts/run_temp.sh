@@ -26,13 +26,16 @@
 #scripts/02-run --auto all --notes "Batch404"
 
 
-sed -i -E 's#vllm/LOADED:low#vllm/LOADED#g' config/orchestra/agent-catalog.yaml
 
-scripts/02-run --no-orchestra --auto all --notes "pass_parent_context thinking=medium no-orchestra baseline"
+
+
+#sed -i -E 's#vllm/LOADED:low#vllm/LOADED#g' config/orchestra/agent-catalog.yaml
+
+#scripts/02-run --no-orchestra --auto all --notes "pass_parent_context thinking=medium no-orchestra baseline"
 sed -i -E 's/pass_parent_context:[[:space:]]*true/pass_parent_context: false/g' config/orchestra/agent-catalog.yaml
-scripts/02-run --auto all --notes "pass_parent_context:false thinking=medium"
+#scripts/02-run --auto all --notes "pass_parent_context:false thinking=medium"
 sed -i -E 's/pass_parent_context:[[:space:]]*false/pass_parent_context: true/g' config/orchestra/agent-catalog.yaml
-scripts/02-run --auto all --notes "pass_parent_context:true thinking=medium"
+#scripts/02-run --auto all --notes "pass_parent_context:true thinking=medium"
 
 sed -i -E 's#vllm/LOADED:[^"[:space:]]+#vllm/LOADED:low#g' config/orchestra/agent-catalog.yaml
 

@@ -17,8 +17,8 @@ RUN apt-get update && \
 
 RUN python3 -m pip install --break-system-packages --no-cache-dir fastapi uvicorn python-multipart pytest httpx django pyyaml
 RUN npm install -g @earendil-works/pi-coding-agent@latest express
-RUN curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash
-RUN npm install -g opencode-ai
+#RUN curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash
+#RUN npm install -g opencode-ai
 ENV NODE_PATH=/usr/local/lib/node_modules:/usr/lib/node_modules
 RUN gem install --no-document sinatra sqlite3 rack-test minitest
 

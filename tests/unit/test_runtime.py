@@ -58,7 +58,10 @@ def test_prepare_visible_tasks_root_preserves_task_schema_and_excludes_evaluate(
 
     assert visible == root / "visible-tasks"
     task_root = visible / "alpha"
-    assert (task_root / "task.yaml").is_file()
+    metadata = yaml.safe_load((task_root / "task.yaml").read_text(encoding="utf-8"))
+    original = yaml.safe_load((root / "tasks" / "alpha" / "task.yaml").read_text())
+    assert metadata == {key: value for key, value in original.items() if key != "evaluator"}
+    assert original["evaluator"] == "evaluate/run.sh"
     assert (task_root / "PRD.md").read_text(encoding="utf-8") == "prd\n"
     assert (task_root / "Prompt.md").read_text(encoding="utf-8") == "prompt\n"
     # The visible copy keeps the original task schema: fixture files stay under
@@ -70,6 +73,42 @@ def test_prepare_visible_tasks_root_preserves_task_schema_and_excludes_evaluate(
     assert not (task_root / "shop.py").exists()
     assert not (task_root / "evaluate").exists()
     assert not any(path.name in ("evaluate", "solved") for path in visible.rglob("*"))
+
+
+def test_visible_tasks_support_suite_selection_and_workdir_preparation(tmp_path: Path) -> None:
+    import argparse
+    from dataclasses import replace
+
+    from bench.cli import _resolve_auto_target
+    from bench.runtime import prepare_workdir
+    from bench.tasks import list_suites
+
+    root = tmp_path / "repo"
+    for task_id, batch in (("alpha", "capability-normal"), ("beta", "smoke")):
+        task_dir = root / "tasks" / task_id
+        _write_task(task_dir)
+        metadata_path = task_dir / "task.yaml"
+        metadata = yaml.safe_load(metadata_path.read_text())
+        metadata.update(task_id=task_id, batch=batch, timeout_minutes=90)
+        metadata_path.write_text(yaml.safe_dump(metadata))
+        # A fixture file with the same name must remain task material.
+        (task_dir / "fixture" / "task.yaml").write_text("fixture: content\n")
+
+    visible = prepare_visible_tasks_root(root)
+    assert set(list_suites(visible)) == {"capability-normal", "smoke"}
+    selected = _resolve_auto_target(
+        argparse.Namespace(task_id="capability-normal", tasks_root=visible)
+    )
+    assert [task.task_id for task in selected] == ["alpha"]
+    assert selected[0].timeout_minutes == 90
+    assert selected[0].family == "smoke"
+    assert "evaluator" not in yaml.safe_load((visible / "alpha" / "task.yaml").read_text())
+
+    env = replace(_env(tmp_path), tasks_root=visible)
+    workdir = prepare_workdir("alpha", env)
+    assert (workdir / "shop.py").is_file()
+    assert (workdir / "task.yaml").read_text() == "fixture: content\n"
+    assert not (workdir / "evaluate").exists()
 
 
 def test_prepare_visible_tasks_root_removes_pycache(tmp_path: Path) -> None:
