@@ -929,12 +929,12 @@ def test_collect_results_populates_orchestra_metrics_from_pi_sessions(tmp_path: 
             {
                 "type": "message",
                 "timestamp": "2025-01-01T00:00:02Z",
-                "message": {"role": "toolResult", "toolName": "orch_dispatch", "content": [{"type": "text", "text": "orchestra dispatched: builder abc123"}]},
+                "message": {"role": "toolResult", "toolName": "orch_dispatch", "isError": False, "content": [{"type": "text", "text": "Assignment accepted and running in the background."}]},
             },
             {
                 "type": "message",
                 "timestamp": "2025-01-01T00:00:03Z",
-                "message": {"role": "user", "content": [{"type": "text", "text": "[orchestra: builder abc123 success]\nsummary: pass"}]},
+                "message": {"role": "user", "content": [{"type": "text", "text": "Orchestra return (all_succeeded):\n\nStep 1 — builder [succeeded]\npass"}]},
             },
         ],
     )

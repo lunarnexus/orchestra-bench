@@ -104,6 +104,7 @@ def _runtime_env_from_summary(summary: dict[str, Any] | None) -> dict[str, str]:
     for summary_key, env_name in (
         ("pi_runtime_dir", "PI_CODING_AGENT_DIR"),
         ("orchestra_runtime_dir", "PI_ORCHESTRA_RUNTIME_DIR"),
+        ("orchestra_runtime_dir", "ORCHESTRA_CONFIG"),
     ):
         value = summary.get(summary_key)
         if isinstance(value, str) and value:
@@ -267,13 +268,17 @@ def _resolve_auto_target(args: argparse.Namespace):
     except TaskLoadError:
         task = None
 
-    suite_tasks = [task for task in list_tasks(args.tasks_root) if task.batch == target]
+    tasks = list_tasks(args.tasks_root)
+    suite_tasks = [task for task in tasks if task.batch == target]
     if task is not None and suite_tasks:
         raise ValueError(f"target is ambiguous (matches both a task and a suite): {target}")
     if task is not None:
         return task
     if suite_tasks:
         return suite_tasks
+    matches = [task for task in tasks if target and (target in task.task_id or target in task.batch)]
+    if matches:
+        return matches
     raise ValueError(f"unknown target (not a known task or suite): {target}")
 
 
@@ -870,6 +875,10 @@ def _print_run_list(args: argparse.Namespace) -> int:
 
 def _resolve_catalog_and_harness(args: argparse.Namespace) -> tuple[Path, dict[str, object]]:
     catalog = Path(args.catalog)
+    if catalog in (PROJECT_CATALOG_RELPATH, CONTAINER_CATALOG_PATH):
+        runtime_dir = os.environ.get("ORCHESTRA_CONFIG") or os.environ.get("PI_ORCHESTRA_RUNTIME_DIR")
+        if runtime_dir:
+            catalog = Path(runtime_dir) / "agent-catalog.yaml"
     resolved = resolve_harness_for_role(catalog, role=args.role)
     requested_harness = getattr(args, "auto_harness", None)
     if requested_harness and resolved.get("harness") != requested_harness:

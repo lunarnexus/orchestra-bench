@@ -232,6 +232,11 @@ def test_make_request_rewrites_dispatch_instruction_only_for_no_orchestra(tmp_pa
             assert current_instruction in prompt
         assert "Benchmark completion protocol:" in prompt
         assert "BENCH_PARENT_DONE" in prompt
+        assert "last subagent" in prompt
+        assert "automatic follow-ups" in prompt
+        assert "interim update" in prompt
+        assert "Do not emit BENCH_PARENT_DONE in that update" in prompt
+        assert "Do not stop before writing" not in prompt
 
 
 def test_run_and_grade_auto_waits_before_grading_and_preserves_gate_details(tmp_path: Path, monkeypatch) -> None:

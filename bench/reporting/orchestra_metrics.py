@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import json
 import re
+from hashlib import sha256
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -13,14 +14,11 @@ from typing import Any, Iterable
 
 from .session_debug import classify_session
 
-_ORCH_SUMMARY_RE = re.compile(r"^\[orchestra:\s*(?P<body>.+?)\]$")
+_RETURN_HEADER_RE = re.compile(r"^Orchestra return \([^)]+\):\s*$", re.MULTILINE)
+_RETURN_STEP_RE = re.compile(r"^Step (\d+) — ([^\n]+?) \[(succeeded|failed|skipped)\]\s*$", re.MULTILINE)
+_ACK_JOB_RE = re.compile(r"\b[0-9a-f]{32}:\d+\s+\([^)]+\)")
 _WAIT_RE = re.compile(r"\b(waiting|awaiting|do not poll while waiting|still waiting)\b", re.IGNORECASE)
 _INTEGRATED_RE = re.compile(r"\b(integrat|advance the plan|final readiness summary|all acceptance criteria confirmed|synthesiz)\b", re.IGNORECASE)
-_FINALIZED_RE = re.compile(r"\b(final summary|final readiness summary|done\.|returning compact schema|all acceptance criteria confirmed)\b", re.IGNORECASE)
-_STATUS_TOKENS = {"success", "error", "blocker", "blocked", "fail", "failed", "timeout", "timed", "timed_out", "reconciled", "complete"}
-
-
-_FAILURE_STATUSES = {"error", "fail", "failed", "timeout", "timed", "timed_out"}
 _NO_CHILD_REASON = "no reason recorded"
 
 
@@ -46,10 +44,15 @@ class _SessionEvidence:
     return_events: tuple[_SummaryEvent, ...]
     waiting_signals: tuple[datetime, ...]
     integration_signals: tuple[datetime, ...]
-    finalization_signals: tuple[datetime, ...]
+    completion_before_returns: bool | None
 
 
 def _parse_timestamp(value: Any) -> datetime | None:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        try:
+            return datetime.fromtimestamp(value / 1000, tz=timezone.utc)
+        except (ValueError, OverflowError, OSError):
+            return None
     if not isinstance(value, str):
         return None
     text = value.strip()
@@ -118,75 +121,57 @@ def _message_text(message: dict[str, Any]) -> str:
     return "\n".join(parts)
 
 
-def _summary_reason_after(lines: list[str], start_index: int) -> str:
-    """Capture the reason line that follows a non-success child return summary."""
-    for follow in lines[start_index + 1 :]:
-        stripped = follow.strip()
-        if not stripped or _ORCH_SUMMARY_RE.match(stripped):
-            break
-        value = re.sub(r"^(?:summary|reason)\s*[:\-]\s*", "", stripped, flags=re.IGNORECASE).strip()
-        return " ".join(value.split())[:160]
-    return ""
+def _orchestra_summary_events(
+    text: str, *, timestamp: datetime | None, message_timestamp: Any = None
+) -> list[_SummaryEvent]:
+    """Read jobs from an Orchestra2 consolidated user message.
 
-
-_PASS_OVERRIDE_STATUS_RE = re.compile(r"^status\s*[:\-]\s*(done|complete|success)\b", re.IGNORECASE)
-_PASS_LINE_KEY_RE = re.compile(r"^(verdict|summary)\s*[:\-]", re.IGNORECASE)
-_PASS_WORD_RE = re.compile(r"\bpass\b")
-
-
-def _return_block_pass_override(lines: list[str], start_index: int) -> bool:
-    """True when a failure header's return block reports `status: done` plus a pass verdict/summary.
-
-    The bracket header can lag the child's actual terminal state (e.g. `[orchestra: verifier <id> fail]`
-    followed by `verdict: **pass** ... status: done`). That contradiction is not a real failure."""
-    saw_done = False
-    saw_pass = False
-    for follow in lines[start_index + 1 :]:
-        stripped = follow.strip()
-        if not stripped or _ORCH_SUMMARY_RE.match(stripped):
-            break
-        if _PASS_OVERRIDE_STATUS_RE.match(stripped):
-            saw_done = True
-        elif _PASS_LINE_KEY_RE.match(stripped) and _PASS_WORD_RE.search(stripped):
-            saw_pass = True
-    return saw_done and saw_pass
-
-
-def _orchestra_summary_events(text: str, *, timestamp: datetime | None) -> list[_SummaryEvent]:
-    lines = text.splitlines()
+    Message timestamps survive copied transcripts and normalized RPC events.
+    Bundle + step identities preserve distinct jobs with the same role.
+    """
+    if not _RETURN_HEADER_RE.match(text):
+        return []
+    bundle = sha256(text.encode()).hexdigest()
+    identity = f"{message_timestamp}:{bundle}"
+    matches = list(_RETURN_STEP_RE.finditer(text))
     events: list[_SummaryEvent] = []
-    for index, raw_line in enumerate(lines):
-        line = raw_line.strip()
-        if not line:
-            continue
-        match = _ORCH_SUMMARY_RE.match(line)
-        if not match:
-            continue
-        body = match.group("body").strip()
-        if not body:
-            events.append(_SummaryEvent(role="", status="", timestamp=timestamp, text=line))
-            continue
-        tokens = body.split()
-        if len(tokens) == 1 and tokens[0].isdigit():
-            events.append(_SummaryEvent(role="", status="", timestamp=timestamp, text=line))
-            continue
-        status = tokens[-1].lower().replace(" ", "_")
-        if status not in _STATUS_TOKENS:
-            # Header/bare role-only lines are not return evidence; keep scanning.
-            continue
-        role = ""
-        child_id = ""
-        if len(tokens) >= 3 and re.fullmatch(r"[0-9a-fA-F-]{6,}", tokens[-2]):
-            role = tokens[0]
-            child_id = tokens[-2]
-        elif len(tokens) >= 2:
-            role = tokens[0]
-        if status in _FAILURE_STATUSES and _return_block_pass_override(lines, index):
-            # Header says fail but the return block reports done + pass: count as a success.
-            status = "complete"
-        reason = _summary_reason_after(lines, index) if status in _FAILURE_STATUSES else ""
-        events.append(_SummaryEvent(role=role, status=status, timestamp=timestamp, text=line, child_id=child_id, reason=reason))
+    for index, match in enumerate(matches):
+        step, role, status = match.groups()
+        end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
+        body = text[match.end():end].strip()
+        reason = " ".join(body.splitlines()[0].split())[:160] if body and status == "failed" else ""
+        events.append(_SummaryEvent(
+            role=role, status=status, timestamp=timestamp, text=match.group(),
+            child_id=f"{identity}:{step}", reason=reason,
+        ))
     return events
+
+
+def _completion_declared(message: dict[str, Any]) -> bool:
+    """Only a standalone sentinel in visible parent output declares completion."""
+    if message.get("role") != "assistant":
+        return False
+    content = message.get("content")
+    if isinstance(content, str):
+        text = content
+    elif isinstance(content, list):
+        text = "\n".join(
+            str(block.get("text") or "") for block in content
+            if isinstance(block, dict) and block.get("type") == "text"
+        )
+    else:
+        return False
+    fence = ""
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if fence:
+            if line.startswith(fence):
+                fence = ""
+        elif line.startswith(("```", "~~~")):
+            fence = line[:3]
+        elif line == "BENCH_PARENT_DONE":
+            return True
+    return False
 
 
 def _dispatch_key(record: dict[str, str]) -> tuple[str, str, str]:
@@ -224,15 +209,18 @@ def _rejection_reason(text: str) -> str:
         prefix = " ".join(text.split())[:marker_index].strip(" ;,:-").strip()
         if 3 <= len(prefix) <= 80:
             return prefix
-    return "dispatch was not accepted"
+    return " ".join(text.split())[:160] or "dispatch was not accepted"
 
 
-def _classify_dispatch_result_text(normalized: str, text: str) -> tuple[str, str]:
-    if "orchestra dispatched:" in normalized or "subagent will auto-return" in normalized:
-        return ("accepted", "")
-    if any(phrase in normalized for phrase in ("dispatch was not accepted", "model concurrency limit exceeded", "not accepted", "rejected")):
-        return ("rejected", _rejection_reason(text))
-    return ("", "")
+def _dispatch_result(is_error: Any, text: str, tool_call_id: str) -> dict[str, str] | None:
+    if not isinstance(is_error, bool):
+        return None
+    return {
+        "tool_call_id": tool_call_id,
+        "result": "rejected" if is_error else "accepted",
+        "reason": _rejection_reason(text) if is_error else "",
+        "job_count": str(max(1, len(set(_ACK_JOB_RE.findall(text))))) if not is_error else "0",
+    }
 
 
 def _pair_dispatch_records(
@@ -266,12 +254,15 @@ def _pair_dispatch_records(
                     "task_label": "",
                     "tool_call_id": result["tool_call_id"],
                     "result": result["result"],
+                    "reason": str(result.get("reason") or ""),
+                    "job_count": result.get("job_count", "0"),
                 }
             )
         else:
             used[target] = True
             records[target]["result"] = result["result"]
             records[target]["reason"] = str(result.get("reason") or "")
+            records[target]["job_count"] = result.get("job_count", "0")
     return tuple(records)
 
 
@@ -289,11 +280,12 @@ def _summarize_session(path: Path) -> _SessionEvidence:
     pending_dispatch_roles: list[str] = []
     seen_dispatch_tool_ids: set[str] = set()
     seen_dispatch_result_ids: set[str] = set()
-    seen_return_texts: set[str] = set()
+    seen_return_ids: set[str] = set()
     return_events: list[_SummaryEvent] = []
     waiting_signals: list[datetime] = []
     integration_signals: list[datetime] = []
-    finalization_signals: list[datetime] = []
+    pending_dispatches = 0
+    completion_before_returns: bool | None = None
 
     for event in events:
         timestamp = _parse_timestamp(event.get("timestamp"))
@@ -339,12 +331,11 @@ def _summarize_session(path: Path) -> _SessionEvidence:
                     if tool_call_id:
                         seen_dispatch_result_ids.add(tool_call_id)
                     text = _message_text(event.get("result") if isinstance(event.get("result"), dict) else {})
-                    normalized = " ".join(text.lower().split())
-                    classified, reason = _classify_dispatch_result_text(normalized, text)
-                    if not classified and event.get("isError"):
-                        classified, reason = "rejected", _rejection_reason(text)
-                    if classified:
-                        dispatch_results.append({"tool_call_id": tool_call_id, "result": classified, "reason": reason})
+                    result = _dispatch_result(event.get("isError"), text, tool_call_id)
+                    if result:
+                        dispatch_results.append(result)
+                        if result["result"] == "accepted":
+                            pending_dispatches += 1
                 continue
             data = event.get("data") if isinstance(event.get("data"), dict) else {}
             text = ""
@@ -356,14 +347,14 @@ def _summarize_session(path: Path) -> _SessionEvidence:
             if text and _INTEGRATED_RE.search(text):
                 if timestamp is not None:
                     integration_signals.append(timestamp)
-            if text and _FINALIZED_RE.search(text):
-                if timestamp is not None:
-                    finalization_signals.append(timestamp)
             continue
         if not message:
             continue
         role = str(message.get("role") or "")
         text = _message_text(message)
+        timestamp = timestamp or _parse_timestamp(message.get("timestamp"))
+        if kind == "main" and _completion_declared(message):
+            completion_before_returns = bool(completion_before_returns or pending_dispatches)
         if role == "assistant":
             content = message.get("content")
             if isinstance(content, list):
@@ -395,34 +386,30 @@ def _summarize_session(path: Path) -> _SessionEvidence:
                         waiting_signals.append(timestamp)
         if role == "toolResult" and str(message.get("toolName") or "") == "orch_dispatch":
             tool_call_id = str(message.get("toolCallId") or "")
-            normalized = " ".join(text.lower().split())
             if not tool_call_id or tool_call_id not in seen_dispatch_result_ids:
                 if tool_call_id:
                     seen_dispatch_result_ids.add(tool_call_id)
-                classified, reason = _classify_dispatch_result_text(normalized, text)
-                if classified:
-                    dispatch_results.append({"tool_call_id": tool_call_id, "result": classified, "reason": reason})
+                result = _dispatch_result(message.get("isError"), text, tool_call_id)
+                if result:
+                    dispatch_results.append(result)
+                    if result["result"] == "accepted":
+                        pending_dispatches += 1
             if timestamp is not None and _WAIT_RE.search(text):
                 waiting_signals.append(timestamp)
-        summaries = _orchestra_summary_events(text, timestamp=timestamp)
+        summaries = _orchestra_summary_events(
+            text, timestamp=timestamp, message_timestamp=message.get("timestamp")
+        ) if role == "user" else []
+        new_returns = False
         for summary in summaries:
-            if summary.text in seen_return_texts:
+            if summary.child_id in seen_return_ids:
                 continue
-            seen_return_texts.add(summary.text)
-            if summary.status in {"success", "complete"}:
-                return_events.append(summary)
-                if timestamp is not None and _INTEGRATED_RE.search(text):
-                    integration_signals.append(timestamp)
-                if timestamp is not None and _FINALIZED_RE.search(text):
-                    finalization_signals.append(timestamp)
-            elif summary.status in {"error", "fail", "failed"}:
-                return_events.append(summary)
-            elif summary.status in {"blocker", "blocked"}:
-                return_events.append(summary)
-            elif summary.status in {"timeout", "timed", "timed_out"}:
-                return_events.append(summary)
-            elif summary.status == "reconciled":
-                return_events.append(summary)
+            seen_return_ids.add(summary.child_id)
+            return_events.append(summary)
+            new_returns = True
+        if new_returns:
+            # Orchestra consolidates only after all outstanding session jobs and
+            # configured follow-ups finish. Repeated copies cannot clear a new epoch.
+            pending_dispatches = 0
         if summaries:
             continue
         if timestamp is not None:
@@ -430,8 +417,6 @@ def _summarize_session(path: Path) -> _SessionEvidence:
                 waiting_signals.append(timestamp)
             if _INTEGRATED_RE.search(text):
                 integration_signals.append(timestamp)
-            if _FINALIZED_RE.search(text):
-                finalization_signals.append(timestamp)
 
     return _SessionEvidence(
         kind=kind,
@@ -443,7 +428,7 @@ def _summarize_session(path: Path) -> _SessionEvidence:
         return_events=tuple(return_events),
         waiting_signals=tuple(waiting_signals),
         integration_signals=tuple(integration_signals),
-        finalization_signals=tuple(finalization_signals),
+        completion_before_returns=completion_before_returns,
     )
 
 
@@ -459,12 +444,12 @@ def _empty_metrics() -> dict[str, Any]:
         "duplicate_same_slice_dispatches": None,
         "same_slice_dispatches": None,
         "child_returns": {"ok": None, "error": None, "blocker": None},
-        "child_sessions": {"completed": None, "failed": None, "timed_out": None, "reconciled": None, "active": None, "inferred_active": None},
+        "child_sessions": {"completed": None, "failed": None, "skipped": None, "timed_out": None, "reconciled": None, "active": None, "inferred_active": None},
         "child_failure_reasons": None,
         "parent": {"waited": None, "integrated": None, "finalized_before_children": None},
         "dispatch": {"attempts": None, "accepted": None, "rejected": None, "rejection_reasons": None},
         "roles": {"requested": None, "started": None, "returned": None},
-        "children": {"returns": {"ok": None, "error": None, "blocker": None}, "sessions": {"completed": None, "failed": None, "timed_out": None, "reconciled": None, "active": None, "inferred_active": None}, "failure_reasons": None},
+        "children": {"returns": {"ok": None, "error": None, "blocker": None}, "sessions": {"completed": None, "failed": None, "skipped": None, "timed_out": None, "reconciled": None, "active": None, "inferred_active": None}, "failure_reasons": None},
         "evidence": {"pi_sessions": False, "orchestra_debug": False},
     }
 
@@ -538,7 +523,8 @@ def extract_orchestra_metrics(run_dir: Path | str) -> dict[str, Any]:
     role_started: list[str] = []
     role_returned: list[str] = []
     role_requested: list[str] = []
-    child_completed = child_failed = child_timed_out = child_reconciled = child_active = child_inferred_active = 0
+    child_completed = child_failed = child_skipped = child_timed_out = child_reconciled = child_active = child_inferred_active = 0
+    accepted_jobs = 0
     # Stable identity per child run: (role, session id token); line text is the fallback for
     # malformed summaries that carry neither, so they keep counting like before.
     seen_return_identities: set[tuple[str, str]] = set()
@@ -570,8 +556,6 @@ def extract_orchestra_metrics(run_dir: Path | str) -> dict[str, Any]:
         metrics["evidence"]["orchestra_debug"] = True
 
     orchestra_mode = _load_orchestra_mode(run_root)
-    child_return_timestamps: list[datetime | None] = []
-    parent_finalization_times: list[datetime | None] = []
 
     # Global dedup: one nonempty tool_call_id is one dispatch; a keyless role/goal/task
     # repeat from another source (e.g. copied pi-session vs harness events) counts once.
@@ -612,6 +596,7 @@ def extract_orchestra_metrics(run_dir: Path | str) -> dict[str, Any]:
             result = str(record.get("result") or "")
             if result == "accepted":
                 dispatch_accepted += 1
+                accepted_jobs += int(record.get("job_count") or "1")
                 _store_unique(role_started, role)
             elif result == "rejected":
                 dispatch_rejected += 1
@@ -624,8 +609,10 @@ def extract_orchestra_metrics(run_dir: Path | str) -> dict[str, Any]:
             parent_waited = True
         if evidence.integration_signals:
             parent_integrated = True
-        if evidence.finalization_signals:
-            parent_finalized_before_children = parent_finalized_before_children or False
+        if evidence.kind == "main" and evidence.completion_before_returns is not None:
+            parent_finalized_before_children = bool(
+                parent_finalized_before_children or evidence.completion_before_returns
+            )
 
         # Prefer explicit child return summaries and derive started/returned roles from them.
         for summary in evidence.return_events:
@@ -633,7 +620,6 @@ def extract_orchestra_metrics(run_dir: Path | str) -> dict[str, Any]:
             if role:
                 _store_unique(role_returned, role)
                 _store_unique(role_started, role)
-            child_return_timestamps.append(summary.timestamp)
             identity = (
                 (summary.role.strip().lower(), summary.child_id.lower())
                 if (summary.role or summary.child_id)
@@ -643,23 +629,17 @@ def extract_orchestra_metrics(run_dir: Path | str) -> dict[str, Any]:
             if identity in seen_return_identities:
                 continue
             seen_return_identities.add(identity)
-            if summary.status in {"success", "complete"}:
+            if summary.status == "succeeded":
                 child_returns_ok += 1
                 child_completed += 1
-            elif summary.status in {"error", "fail", "failed"}:
+            elif summary.status == "failed":
                 child_returns_error += 1
                 child_failed += 1
                 reason = str(summary.reason or "").strip() or _NO_CHILD_REASON
                 child_failure_reasons[reason] += 1
-            elif summary.status in {"blocker", "blocked"}:
+            elif summary.status == "skipped":
                 child_returns_blocker += 1
-                child_reconciled += 1
-            elif summary.status in {"timeout", "timed", "timed_out"}:
-                child_timed_out += 1
-                reason = str(summary.reason or "").strip() or _NO_CHILD_REASON
-                child_failure_reasons[reason] += 1
-            elif summary.status == "reconciled":
-                child_reconciled += 1
+                child_skipped += 1
 
         # If there was an accepted dispatch but no explicit return evidence, treat the child as still active.
         if evidence.kind == "worker" and not evidence.return_events:
@@ -668,10 +648,10 @@ def extract_orchestra_metrics(run_dir: Path | str) -> dict[str, Any]:
     # Terminal states are mutually exclusive by construction: each stable child identity lands in
     # exactly one bucket above. A worker session without its own return evidence is only still active
     # if accepted-dispatch evidence leaves room for it, so a terminal child is never also counted active.
-    terminal_children = child_completed + child_failed + child_timed_out + child_reconciled
-    active_gap = max(dispatch_accepted - terminal_children, 0)
-    if dispatch_accepted > 0:
-        child_active = min(child_active, active_gap)
+    terminal_children = child_completed + child_failed + child_skipped
+    worker_sessions = {evidence.session_id for evidence in session_evidence if evidence.kind == "worker"}
+    active_gap = max(max(accepted_jobs, len(worker_sessions)) - terminal_children, 0)
+    child_active = min(len(worker_sessions), active_gap)
     child_inferred_active = active_gap
 
     if parent_waited is None:
@@ -679,24 +659,12 @@ def extract_orchestra_metrics(run_dir: Path | str) -> dict[str, Any]:
     if parent_integrated is None:
         parent_integrated = True if any(evidence.kind == "main" and evidence.integration_signals for evidence in session_evidence) else None
 
-    if parent_finalized_before_children is None:
-        parent_finalization_times = [
-            ts
-            for evidence in session_evidence
-            if evidence.kind == "main"
-            for ts in evidence.finalization_signals
-        ]
-        if parent_finalization_times and child_return_timestamps:
-            earliest_parent_final = min(parent_finalization_times)
-            latest_child_return = max(ts for ts in child_return_timestamps if ts is not None)
-            parent_finalized_before_children = earliest_parent_final < latest_child_return
-
     dispatch_reasons_dict = dict(dispatch_reasons) if dispatch_reasons else None
     if not dispatch_reasons_dict and dispatch_rejected:
         dispatch_reasons_dict = {"dispatch was not accepted": dispatch_rejected}
     child_failure_reasons_dict = dict(child_failure_reasons) if child_failure_reasons else (None if child_failed == 0 and child_timed_out == 0 else {_NO_CHILD_REASON: child_failed + child_timed_out})
 
-    if dispatch_attempts or dispatch_accepted or dispatch_rejected or duplicate_same_slice_dispatches or role_requested or role_started or role_returned or child_completed or child_failed or child_timed_out or child_reconciled or child_active or child_inferred_active or parent_waited is not None or parent_integrated is not None or parent_finalized_before_children is not None:
+    if dispatch_attempts or dispatch_accepted or dispatch_rejected or duplicate_same_slice_dispatches or role_requested or role_started or role_returned or child_completed or child_failed or child_skipped or child_timed_out or child_reconciled or child_active or child_inferred_active or parent_waited is not None or parent_integrated is not None or parent_finalized_before_children is not None:
         metrics["dispatch_attempts"] = dispatch_attempts
         metrics["dispatch_accepted"] = dispatch_accepted
         metrics["dispatch_rejected"] = dispatch_rejected
@@ -711,6 +679,7 @@ def extract_orchestra_metrics(run_dir: Path | str) -> dict[str, Any]:
         metrics["child_sessions"] = {
             "completed": child_completed,
             "failed": child_failed,
+            "skipped": child_skipped,
             "timed_out": child_timed_out,
             "reconciled": child_reconciled,
             "active": child_active,

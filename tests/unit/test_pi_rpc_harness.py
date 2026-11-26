@@ -1035,7 +1035,7 @@ def test_run_grants_parent_finalize_window_when_cli_status_misses_delivered_repo
     harness = PiRpcHarness(["pi"], process_factory=lambda **_: process)
     monkeypatch.setattr(
         harness,
-        "_status_from_orchestra_cli",
+        "_status_from_orchestra_state",
         lambda session_id: {
             "state": "settled",
             "parsed": True,
@@ -1116,33 +1116,18 @@ def test_child_wait_default_follows_orchestra_config_timeout(tmp_path: Path, mon
     assert harness._parent_finalize_window_seconds() == 1920.0
 
 
-def test_orchestra_status_cli_uses_supported_status_args(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_orchestra_status_does_not_launch_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from bench.harnesses.pi_rpc import PiRpcHarness
     import bench.harnesses.pi_rpc as pi_rpc
 
     harness = PiRpcHarness(["pi"])
     harness._request = _request(tmp_path / "status-args")
-    harness._state["sessionId"] = "sess-1"
-    captured: dict[str, object] = {}
 
-    monkeypatch.setattr(pi_rpc.Path, "is_dir", lambda self: str(self).endswith("/.pi/agent/orchestra"))
+    def unexpected_run(*args, **kwargs):
+        pytest.fail("completion detection must not launch a CLI")
 
-    def fake_run(command, **kwargs):  # type: ignore[no-untyped-def]
-        captured["command"] = command
-        return subprocess.CompletedProcess(command, 0, stdout='{"active_runs":{"count":0},"descendants_terminal":true}', stderr="")
-
-    monkeypatch.setattr(pi_rpc.subprocess, "run", fake_run)
-
-    snapshot = harness._status_from_orchestra_cli("sess-1")
-
-    command = captured["command"]
-    assert "--agent-catalog" not in command
-    assert command[:4] == ["python3", "-m", "orchestra", "--config"]
-    assert command[4].endswith("/.pi/agent/orchestra")
-    assert not command[4].endswith("config.yaml")
-    assert command[-3:] == ["--session-id", "pi:sess-1", "--json"]
-    assert snapshot is not None
-    assert snapshot["state"] == "settled"
+    monkeypatch.setattr(pi_rpc.subprocess, "run", unexpected_run)
+    assert harness._status_from_orchestra_state("sess-1") is None
 
 
 def test_orchestra_status_cli_snapshot_includes_dispatch_generation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1152,7 +1137,7 @@ def test_orchestra_status_cli_snapshot_includes_dispatch_generation(tmp_path: Pa
     harness._state["sessionId"] = "sess-1"
     monkeypatch.setattr(
         harness,
-        "_status_from_orchestra_cli",
+        "_status_from_orchestra_state",
         lambda session_id: {
             "state": "running",
             "parsed": True,
@@ -1188,7 +1173,7 @@ def test_orchestra_status_preserves_authoritative_cli_despite_direct_returns(tmp
     harness._state["sessionId"] = "sess-1"
     monkeypatch.setattr(
         harness,
-        "_status_from_orchestra_cli",
+        "_status_from_orchestra_state",
         lambda session_id: {
             "state": "running",
             "parsed": True,
@@ -1242,7 +1227,7 @@ def test_run_does_not_settle_when_cli_status_shows_active_descendant_after_direc
     harness = PiRpcHarness(["pi"], process_factory=lambda **_: process)
     monkeypatch.setattr(
         harness,
-        "_status_from_orchestra_cli",
+        "_status_from_orchestra_state",
         lambda session_id: {
             "state": "running",
             "parsed": True,

@@ -347,8 +347,11 @@ def _make_request(
     if provenance.get("auto") is True:
         prompt = prompt.rstrip() + (
             "\n\nBenchmark completion protocol:\n"
-            "You must finish by saying BENCH_PARENT_DONE.\n"
-            "Do not stop before writing BENCH_PARENT_DONE.\n"
+            "Emit BENCH_PARENT_DONE on its own line only when all required work is complete.\n"
+            "If you delegated work, wait until the last subagent—including automatic follow-ups—"
+            "has responded, incorporate the results, and complete any required corrections first.\n"
+            "While awaiting subagents, you may end your turn with an interim update. "
+            "Do not emit BENCH_PARENT_DONE in that update; their return will resume the session.\n"
         )
     return HarnessRequest(
         run_paths=prepared.run_paths,

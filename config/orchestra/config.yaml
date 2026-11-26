@@ -1,0 +1,11 @@
+# Relative paths resolve against this file's directory, not Pi's working directory.
+state_dir: state
+log_dir: logs
+default_timeout: 1500
+soft_timeout: 1200
+turn_limit: 60
+concurrency:
+  global: 6
+  per_session: 3
+retention_days: 90
+default_mode: 'on'

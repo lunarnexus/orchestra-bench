@@ -52,7 +52,12 @@ RUNTIME_CONFIG_SYNC_FILENAME = "runtime-config-sync.json"
 PI_AGENT_STATE_SRC = Path("/root/.pi/agent")
 DEFAULT_ORCHESTRA_EXTENSION_SRC = Path("/opt/orchestra/src/extensions/pi/orchestra")
 # Default Orchestra branch used by in-container runtime sync when BENCH_ORCHESTRA_REF is unset.
-DEFAULT_ORCHESTRA_REF = "test"
+# The benchmark targets the `orchestra2` refactor branch; rebuilds and runtime sync always
+# re-fetch the current branch tip (no revision pin).
+DEFAULT_ORCHESTRA_REF = "orchestra2"
+# Config files Orchestra ships as repo defaults at the checkout root. The benchmark
+# stages these first so per-file local overrides under config/orchestra take precedence.
+ORCHESTRA_DEFAULT_CONFIG_FILES = ("config.yaml", "harnesses.yaml", "agent-catalog.yaml", "prompts.yaml")
 
 
 def _now_run_id() -> str:
@@ -141,21 +146,6 @@ def _env_bool(value: object) -> bool | None:
     if text in {"0", "false", "no", "off"}:
         return False
     return None
-
-
-def _copy_sanitized_orchestra_catalog(source: Path, target: Path) -> Path:
-    raw = yaml.safe_load(source.read_text())
-    target.parent.mkdir(parents=True, exist_ok=True)
-    if not isinstance(raw, dict):
-        shutil.copy2(source, target)
-        return target
-    roles = raw.get("roles")
-    if isinstance(roles, dict):
-        for role_config in roles.values():
-            if isinstance(role_config, dict):
-                role_config.pop("prompt_addition", None)
-    target.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
-    return target
 
 
 def _copy_tree_overlay(source: Path, target: Path) -> Path:
@@ -317,14 +307,67 @@ def _load_visible_task(task_id: str, tasks_root: Path) -> TaskDefinition:
     )
 
 
-def _require_orchestra_catalog_source(env: RuntimeEnvironment) -> Path:
-    source = env.orchestra_config_src
-    if not source.is_dir():
-        raise FileNotFoundError(f"orchestra config source not found: {source}")
-    catalog = source / "agent-catalog.yaml"
-    if not catalog.is_file():
-        raise FileNotFoundError(f"missing orchestra catalog: {catalog}")
-    return catalog
+def _stage_orchestra_defaults(env: RuntimeEnvironment) -> list[str]:
+    """Copy the Orchestra checkout's repo default configs into the run config dir.
+
+    orchestra2 loads its config from the checkout (config.yaml, harnesses.yaml,
+    agent-catalog.yaml, prompts.yaml, skills/). The benchmark stages those
+    defaults first so per-file local overrides under config/orchestra take
+    precedence. Returns the default file names that were staged.
+    """
+    source = _orchestra_source_dir()
+    staged: list[str] = []
+    for name in ORCHESTRA_DEFAULT_CONFIG_FILES:
+        src = source / name
+        if src.is_file():
+            _copy_file(src, env.orchestra_runtime_dir / name)
+            staged.append(name)
+    skills_src = source / "skills"
+    if skills_src.is_dir():
+        _copy_tree_overlay(skills_src, env.orchestra_runtime_dir / "skills")
+    return staged
+
+
+def _write_orchestra_extension_install(extension_target: Path) -> None:
+    """Record the checkout root and venv interpreter beside the Pi extension.
+
+    orchestra2's installed extension reads ``install.json`` to invoke the core
+    CLI from the right checkout and interpreter. Skip when no checkout exists
+    (host tooling/tests) so nothing points at a nonexistent environment.
+    """
+    root = _orchestra_source_dir()
+    if not root.is_dir():
+        return
+    install_marker = extension_target / "install.json"
+    install_marker.write_text(
+        json.dumps({"root": str(root), "python": str(_orchestra_python())}, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+
+def _validate_orchestra_config(env: RuntimeEnvironment) -> None:
+    """Validate effective files through Orchestra's config loader.
+
+    Host tooling/tests without the checkout environment skip validation.
+    """
+    python = _orchestra_python()
+    if not python.is_file():
+        return
+    src = _orchestra_source_dir()
+    proc_env = os.environ.copy()
+    proc_env["ORCHESTRA_CONFIG"] = str(env.orchestra_runtime_dir)
+    existing = proc_env.get("PYTHONPATH", "")
+    proc_env["PYTHONPATH"] = os.pathsep.join([str(src), existing] if existing else [str(src)])
+    result = subprocess.run(
+        [str(python), "-c", "from orchestra.config import load_orchestra_config; load_orchestra_config()"],
+        capture_output=True,
+        text=True,
+        env=proc_env,
+        cwd=env.orchestra_runtime_dir,
+    )
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "").strip()
+        raise RuntimeError(f"orchestra config validation failed ({result.returncode}){': ' + detail if detail else ''}")
 
 
 def _require_orchestra_extension_source(env: RuntimeEnvironment, *, prefer_checkout: bool = False) -> Path:
@@ -375,11 +418,12 @@ def _apply_orchestra_tools_override(env: RuntimeEnvironment) -> bool | None:
         loaded = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
         if isinstance(loaded, dict):
             data = dict(loaded)
-    # Orchestra's Pi extension activates tools whenever mode is not "off".
-    # Keep the extension/config present for runtime consistency, but force mode
-    # off for benchmark no-orchestra baselines.
+    # Orchestra's Pi extension activates tools whenever the session mode is not
+    # "off". orchestra2 accepts only "on"/"off" (no orchestrate mode), so force
+    # the effective default_mode for benchmark no-orchestra baselines.
     data.pop("tools_enabled_by_default", None)
-    data["mode"] = "orchestrate" if enabled else "off"
+    data.pop("mode", None)
+    data["default_mode"] = "on" if enabled else "off"
     config_path.parent.mkdir(parents=True, exist_ok=True)
     config_path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
     return enabled
@@ -436,11 +480,24 @@ def _default_orchestra_extension_src() -> Path:
     return _orchestra_source_dir() / "extensions" / "pi" / "orchestra"
 
 
+def _orchestra_venv_dir() -> Path:
+    """Project-local virtualenv living inside the Orchestra checkout.
+
+    orchestra2 has no console script; its launcher and Pi extension both invoke
+    ``<checkout>/.venv/bin/python``, so the benchmark must reuse that interpreter.
+    """
+    return _orchestra_source_dir() / ".venv"
+
+
+def _orchestra_python() -> Path:
+    return _orchestra_venv_dir() / "bin" / "python"
+
+
 def _orchestra_ref() -> str | None:
     """Effective Orchestra ref.
 
     `BENCH_ORCHESTRA_REF` is an optional override; when unset, in-container
-    runtime sync defaults to the `test` branch. Outside the container (host
+    runtime sync defaults to the `orchestra2` branch. Outside the container (host
     tooling/tests) an unset override means no ref switch.
     """
     ref = (os.environ.get("BENCH_ORCHESTRA_REF") or "").strip()
@@ -456,7 +513,7 @@ def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
 
 
 def _pip_install_editable(src: Path) -> subprocess.CompletedProcess[str]:
-    pip = _orchestra_home() / ".venv" / "bin" / "pip"
+    pip = _orchestra_venv_dir() / "bin" / "pip"
     return subprocess.run([str(pip), "install", "-e", f"{src}[dev]"], capture_output=True, text=True)
 
 
@@ -476,10 +533,11 @@ def _git_ref_provenance(src: Path, requested_ref: str) -> dict[str, object]:
 def _apply_orchestra_ref() -> dict[str, object] | None:
     """Switch the in-container Orchestra checkout to the effective ref.
 
-    The ref is the `BENCH_ORCHESTRA_REF` override, or the default `test`
-    branch when running in-container without an override. Runs before
-    `orchestra init pi --copy --force` so the CLI/package and the Pi
-    extension both come from the same checkout/ref. Returns None when no
+    The ref is the `BENCH_ORCHESTRA_REF` override, or the default `orchestra2`
+    branch when running in-container without an override. It fetches the current
+    branch tip (no revision pin) so rebuilds and start-ups track the latest
+    commit. Runs before the repo-default config staging so the package and the
+    Pi extension both come from the same checkout/ref. Returns None when no
     ref applies (no override outside the container).
     """
     ref = _orchestra_ref()
@@ -491,14 +549,10 @@ def _apply_orchestra_ref() -> dict[str, object] | None:
     fetch = _git(src, "fetch", "origin")
     if fetch.returncode != 0:
         raise RuntimeError(f"git fetch origin failed ({fetch.returncode}): {fetch.stderr.strip()}")
-    local = _git(src, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
-    if local.returncode == 0:
-        checkout = _git(src, "checkout", "--force", ref)
-    else:
-        remote = _git(src, "rev-parse", "--verify", "--quiet", f"origin/{ref}^{{commit}}")
-        if remote.returncode != 0:
-            raise RuntimeError(f"orchestra ref not found after fetch: {ref}")
-        checkout = _git(src, "checkout", "--force", "-B", ref, f"origin/{ref}")
+    remote = _git(src, "rev-parse", "--verify", "--quiet", f"origin/{ref}^{{commit}}")
+    if remote.returncode != 0:
+        raise RuntimeError(f"orchestra branch not found after fetch: {ref}")
+    checkout = _git(src, "checkout", "--force", "-B", ref, f"origin/{ref}")
     if checkout.returncode != 0:
         raise RuntimeError(f"git checkout {ref} failed ({checkout.returncode}): {checkout.stderr.strip()}")
     install = _pip_install_editable(src)
@@ -509,7 +563,6 @@ def _apply_orchestra_ref() -> dict[str, object] | None:
 
 def sync_runtime_config(env: RuntimeEnvironment) -> dict[str, object]:
     """Copy benchmark-owned runtime inputs into the live Pi/Orchestra runtime."""
-    catalog_source = _require_orchestra_catalog_source(env)
     home_dir = env.home_dir or (env.workspace_root / ".pi" / "home" / env.run_id)
     pi_runtime_dir = env.pi_runtime_dir
     pi_runtime_dir.mkdir(parents=True, exist_ok=True)
@@ -519,59 +572,41 @@ def sync_runtime_config(env: RuntimeEnvironment) -> dict[str, object]:
     env.opencode_runtime_dir.mkdir(parents=True, exist_ok=True)
 
     # Switch the Orchestra checkout to the effective ref (and reinstall the
-    # editable package) before `orchestra init` so CLI/package and extension
-    # share one checkout. No-op only when no ref applies.
+    # editable package) so the CLI/package and the Pi extension share one
+    # checkout. No-op only when no ref applies (host tooling/tests).
     orchestra_provenance = _apply_orchestra_ref()
 
-    init_env = os.environ.copy()
-    init_env.update(
-        {
-            "HOME": str(home_dir),
-            "PI_CODING_AGENT_DIR": str(pi_runtime_dir),
-            "PI_ORCHESTRA_RUNTIME_DIR": str(env.orchestra_runtime_dir),
-            "PI_LMSTUDIO_RUNTIME_FILE": str(env.lmstudio_runtime_file),
-        }
-    )
-    subprocess.run(["orchestra", "init", "pi", "--copy", "--force"], check=True, env=init_env)
-
+    # Stage Orchestra's repo default configs first, then overlay per-file local
+    # overrides from config/orchestra when present so the benchmark can lean on
+    # upstream defaults and override only the files it customizes.
+    _stage_orchestra_defaults(env)
     pi_source = env.pi_config_src or env.lmstudio_config_src.parent
     orchestra_target = _copy_tree_overlay(env.orchestra_config_src, env.orchestra_runtime_dir)
-    catalog_target = _copy_sanitized_orchestra_catalog(catalog_source, env.orchestra_runtime_dir / "agent-catalog.yaml")
+    catalog_target = env.orchestra_runtime_dir / "agent-catalog.yaml"
     _merge_pi_package_registration(PI_AGENT_STATE_SRC, pi_runtime_dir)
     pi_target = _copy_pi_config_overlay(pi_source, pi_runtime_dir)
     hermes_target = _copy_tree_overlay(env.hermes_config_src, env.hermes_runtime_dir) if env.hermes_config_src is not None else env.hermes_runtime_dir
     opencode_target = _copy_tree_overlay(env.opencode_config_src, env.opencode_runtime_dir) if env.opencode_config_src is not None else env.opencode_runtime_dir
     skills_target = _copy_tree_overlay(env.pi_skills_src, env.pi_skills_runtime_dir)
 
-    validate_env = os.environ.copy()
-    validate_env.update(
-        {
-            "HOME": str(home_dir),
-            "PI_CODING_AGENT_DIR": str(pi_runtime_dir),
-            "PI_ORCHESTRA_RUNTIME_DIR": str(env.orchestra_runtime_dir),
-            "PI_LMSTUDIO_RUNTIME_FILE": str(env.lmstudio_runtime_file),
-        }
-    )
-    tool_info = subprocess.run(
-        ["orchestra", "_tool-info"],
-        check=False,
-        capture_output=True,
-        text=True,
-        env=validate_env,
-        cwd=env.orchestra_runtime_dir,
-    )
-    if tool_info.returncode != 0:
-        detail = (tool_info.stderr or tool_info.stdout or "").strip()
-        raise RuntimeError(f"orchestra _tool-info failed ({tool_info.returncode}){': ' + detail if detail else ''}")
-
+    # Force the session default_mode for benchmark no-orchestra baselines before
+    # validation, so the loader sees the effective config.
     orchestra_tools_enabled = _apply_orchestra_tools_override(env)
-    orchestra_snapshot = snapshot_orchestra_config(env.orchestra_config_src)
+    if orchestra_tools_enabled is None:
+        config_file = env.orchestra_runtime_dir / "config.yaml"
+        if config_file.is_file():
+            config = yaml.safe_load(config_file.read_text(encoding="utf-8")) or {}
+            orchestra_tools_enabled = config.get("default_mode") == "on"
+    _validate_orchestra_config(env)
+
+    orchestra_snapshot = snapshot_orchestra_config(env.orchestra_runtime_dir)
     # When a ref is configured the extension must come from the same checkout
     # as the package (avoids a host-mounted branch mismatch).
     orchestra_extension_source = _require_orchestra_extension_source(
         env, prefer_checkout=orchestra_provenance is not None
     )
     orchestra_extension_target = _copy_tree_overlay(orchestra_extension_source, pi_runtime_dir / "extensions" / "orchestra")
+    _write_orchestra_extension_install(orchestra_extension_target)
     orchestra_extension_snapshot = _snapshot_tree(orchestra_extension_source)
     pi_snapshot = _snapshot_tree(pi_source)
     hermes_snapshot = _snapshot_tree(env.hermes_config_src)
@@ -747,12 +782,10 @@ def _require_image(image: str) -> None:
 
 
 def _project_catalog_source(root: Path) -> Path:
-    catalog = root / PROJECT_CATALOG_RELPATH
-    if not catalog.is_file():
-        raise FileNotFoundError(
-            f"benchmark catalog copy missing at {catalog} — copy ~/workspace/orchestra/agent-catalog.yaml into config/orchestra/ once before starting the container"
-        )
-    return catalog
+    # The catalog is now a per-file local override: when config/orchestra is
+    # empty the container uses Orchestra's repo default configs, so a local
+    # catalog copy is no longer required to start the container.
+    return root / PROJECT_CATALOG_RELPATH
 
 
 def _tasks_mount_source(root: Path) -> Path:
@@ -988,16 +1021,26 @@ def cleanup_workdir(task_id: str | None = None, env: RuntimeEnvironment | None =
 
 def doctor(env: RuntimeEnvironment | None = None) -> int:
     runtime = RuntimeEnvironment.from_env() if env is None else env
+    orchestra_python = _orchestra_python()
+    # orchestra2 exposes no console script; prefer the checkout venv interpreter
+    # and fall back to a PATH `orchestra` only when the checkout is unavailable.
+    orchestra_argv: list[str] | None = None
+    if orchestra_python.is_file():
+        orchestra_argv = [str(orchestra_python), "-m", "orchestra", "doctor"]
+    elif shutil.which("orchestra") is not None:
+        orchestra_argv = ["orchestra", "doctor"]
     report: dict[str, Any] = {
         "pi": shutil.which("pi") is not None,
-        "orchestra": shutil.which("orchestra") is not None,
+        "orchestra": orchestra_argv is not None,
         "catalog": (runtime.orchestra_runtime_dir / "agent-catalog.yaml").is_file(),
         "lmstudio": runtime.lmstudio_runtime_file.is_file(),
         "runtime_dir": runtime.orchestra_runtime_dir.is_dir(),
     }
 
-    if report["orchestra"]:
-        subprocess.run(["orchestra", "doctor"], check=True)
+    if orchestra_argv is not None:
+        doctor_env = os.environ.copy()
+        doctor_env["ORCHESTRA_CONFIG"] = str(runtime.orchestra_runtime_dir)
+        subprocess.run(orchestra_argv, check=True, env=doctor_env)
     if report["pi"]:
         subprocess.run(["pi", "--version"], check=True)
 

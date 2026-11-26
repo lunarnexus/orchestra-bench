@@ -7,10 +7,14 @@ import json
 import os
 import re
 import select
+import sqlite3
 import subprocess
+
+import yaml
 import sys
 import time
 from collections import deque
+from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping, Protocol, Sequence, runtime_checkable
@@ -182,7 +186,7 @@ def _current_epoch_consolidated_report_seen(events: Sequence[dict[str, Any]]) ->
     for event in events:
         if event.get("type") == "tool_execution_end" and event.get("toolName") == "orch_dispatch" and not event.get("isError"):
             report_seen = False
-        if any(_CONSOLIDATED_RETURN_PATTERN.search(text) for text in _event_text_fragments(event)):
+        if _is_consolidated_return(event):
             report_seen = True
     return report_seen
 
@@ -192,6 +196,15 @@ def _current_epoch_consolidated_report_seen(events: Sequence[dict[str, Any]]) ->
 # parent turn. Without CLI status it is the evidence that descendants are
 # terminal and the session report has been delivered.
 _CONSOLIDATED_RETURN_PATTERN = re.compile(r"\[orchestra:\s*\d+\s+subagents?\s+returned\]", re.IGNORECASE)
+
+
+def _is_consolidated_return(event: dict[str, Any]) -> bool:
+    message = _event_message_payload(event)
+    if message.get("role") == "user":
+        if _message_text(message).startswith("Orchestra return ("):
+            return True
+    return any(_CONSOLIDATED_RETURN_PATTERN.search(text) for text in _event_text_fragments(event))
+
 _DIRECT_RETURN_PHRASES = (
     "completed subagent",
     "subagent completed",
@@ -429,69 +442,58 @@ class PiRpcHarness(BaseHarness):
     def session_id(self) -> str:
         return str(self._state.get("sessionId") or self._state.get("session_id") or "")
 
-    def _status_from_orchestra_cli(self, session_id: str) -> dict[str, Any] | None:
-        request = self._request
-        if request is None or not session_id:
+    def _orchestra_config_dir(self) -> Path | None:
+        if self._request is None:
             return None
-        run_id = request.run_paths.run_id
-        config_path = Path(f"/workspace/.pi/home/{run_id}/.pi/agent/orchestra")
-        if not config_path.is_dir():
-            return None
-        remaining = self._remaining_timeout(self._task_deadline)
-        if remaining == 0:
-            return None
-        try:
-            completed = subprocess.run(
-                [
-                    "python3",
-                    "-m",
-                    "orchestra",
-                    "--config",
-                    str(config_path),
-                    "status",
-                    "--session-id",
-                    session_id if session_id.startswith("pi:") else f"pi:{session_id}",
-                    "--json",
-                ],
-                capture_output=True,
-                text=True,
-                timeout=min(10.0, remaining) if remaining is not None else 10.0,
-                cwd=workspace_dir(request.run_paths),
-            )
-        except Exception:
-            return None
-        if completed.returncode != 0 or not completed.stdout.strip():
+        env = build_process_env(configured_env=self.env, request_env=self._request.env)
+        configured = env.get("ORCHESTRA_CONFIG") or env.get("PI_ORCHESTRA_RUNTIME_DIR")
+        return Path(configured) if configured else Path(
+            f"/workspace/.pi/home/{self._request.run_paths.run_id}/.pi/agent/orchestra"
+        )
+
+    def _status_from_orchestra_state(self, session_id: str) -> dict[str, Any] | None:
+        config_dir = self._orchestra_config_dir()
+        if config_dir is None or not session_id:
             return None
         try:
-            payload = json.loads(completed.stdout)
-        except json.JSONDecodeError:
-            return {"raw_text": completed.stdout}
-        active_runs = payload.get("active_runs")
-        active_count = active_runs.get("count") if isinstance(active_runs, dict) else active_runs
-        descendants_terminal = payload.get("descendants_terminal")
+            config = yaml.safe_load((config_dir / "config.yaml").read_text(encoding="utf-8"))
+            state_dir = Path(config["state_dir"]).expanduser()
+            if not state_dir.is_absolute():
+                state_dir = config_dir / state_dir
+            database = (state_dir / "queue.db").resolve()
+            session = session_id if session_id.startswith("pi:") else f"pi:{session_id}"
+            with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=0.1)) as connection:
+                total, active_count = connection.execute(
+                    "SELECT COUNT(*), COALESCE(SUM(status IN ('pending', 'running')), 0) "
+                    "FROM jobs WHERE parent_session = ?", (session,),
+                ).fetchone()
+        except (OSError, sqlite3.Error, yaml.YAMLError, TypeError, KeyError, ValueError):
+            return None
+        # A queue without this session's jobs cannot certify an accepted dispatch.
+        if total == 0 and _orchestra_dispatch_seen(self.events):
+            return None
         return {
-            "state": "settled" if active_count == 0 or descendants_terminal is True else "running",
+            "state": "settled" if active_count == 0 else "running",
             "parsed": True,
             "active_runs": active_count,
-            "descendants_terminal": descendants_terminal,
-            "session_report_available": payload.get("session_report_available"),
-            "session_report_delivered": payload.get("session_report_delivered"),
-            "raw_text": completed.stdout.strip(),
+            "descendants_terminal": active_count == 0,
+            "session_report_available": False,
+            "session_report_delivered": False,
+            "source": "orchestra_queue",
+            "raw_text": f"queue session_jobs={total} active_jobs={active_count}",
         }
 
     def _orchestra_status_snapshot(self) -> dict[str, Any] | None:
         dispatch_generation = _accepted_dispatch_count(self.events)
-        # Authoritative CLI status is returned as-is for active child state: direct-return
-        # notifications must never override authoritative active descendants.
-        cli_snapshot = self._status_from_orchestra_cli(self.session_id)
-        if cli_snapshot is not None:
-            cli_snapshot = dict(cli_snapshot)
-            cli_snapshot["dispatch_generation"] = dispatch_generation
+        # Queue state is authoritative for pending/running children, including auto-verifiers.
+        snapshot = self._status_from_orchestra_state(self.session_id)
+        if snapshot is not None:
+            snapshot["dispatch_generation"] = dispatch_generation
             if _current_epoch_consolidated_report_seen(self.events):
-                cli_snapshot["session_report_available"] = True
-                cli_snapshot["session_report_delivered"] = True
-                cli_snapshot["event_stream_consolidated_report_delivered"] = True
-            return cli_snapshot
+                snapshot["session_report_available"] = True
+                snapshot["session_report_delivered"] = True
+                snapshot["event_stream_consolidated_report_delivered"] = True
+            return snapshot
         for event in reversed(self.events):
             if event.get("type") != "tool_execution_end" or event.get("toolName") != "orch_status":
                 continue
@@ -539,7 +541,7 @@ class PiRpcHarness(BaseHarness):
                 if consolidated_return_seen:
                     dispatches_after_consolidated += 1
             fragments = _event_text_fragments(event)
-            if any(_CONSOLIDATED_RETURN_PATTERN.search(text) for text in fragments):
+            if _is_consolidated_return(event):
                 consolidated_return_seen = True
                 dispatches_after_consolidated = 0
                 direct_returns_after_consolidated = 0
@@ -607,7 +609,10 @@ class PiRpcHarness(BaseHarness):
         request = self._request
         if request is None:
             return None
-        config_path = Path(f"/workspace/.pi/home/{request.run_paths.run_id}/.pi/agent/orchestra/config.yaml")
+        config_dir = self._orchestra_config_dir()
+        if config_dir is None:
+            return None
+        config_path = config_dir / "config.yaml"
         if not config_path.is_file():
             return None
         match = re.search(r"^default_timeout:\s*(\d+)\s*$", config_path.read_text(encoding="utf-8"), re.MULTILINE)
@@ -660,6 +665,8 @@ class PiRpcHarness(BaseHarness):
             active_clear = snapshot.get("state") == "settled" or snapshot.get("descendants_terminal") is True
         if not active_clear:
             return False
+        if snapshot.get("source") == "orchestra_queue" and _orchestra_dispatch_seen(self.events):
+            return snapshot.get("session_report_delivered") is True
         # A dispatched run only clears when descendants are terminal or the
         # session report has been delivered per the available contract.
         if snapshot.get("descendants_terminal") is True:

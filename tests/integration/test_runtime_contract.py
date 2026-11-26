@@ -56,7 +56,12 @@ def test_static_runtime_contract_files_encode_thin_entrypoint_and_image_contract
     assert "pkg-config" in dockerfile
     assert "python3 -m pip install --break-system-packages --no-cache-dir fastapi uvicorn python-multipart pytest httpx django pyyaml" in dockerfile
     assert "python3 -m pip install -e \"/opt/orchestra/src[dev]\"" in dockerfile
-    assert '"orchestra", "init", "pi", "--copy", "--force"' in runtime
+    # orchestra2 has no console script; runtime sync drives it through the
+    # checkout venv and targets the orchestra2 branch (no --copy, no _tool-info).
+    assert 'from orchestra.config import load_orchestra_config; load_orchestra_config()' in runtime
+    assert "orchestra2" in runtime
+    assert '"--copy"' not in runtime
+    assert 'data["default_mode"] = "on" if enabled else "off"' in runtime
     assert "agent-catalog.yaml" in runtime
     assert "prepare-workdir" in runtime
     assert "cleanup" in runtime
@@ -258,7 +263,7 @@ def test_init_runtime_overlays_catalog_without_requiring_orchestra_defaults(tmp_
 
     assert summary["catalog_path"] == str(runtime_dir / "agent-catalog.yaml")
     catalog_text = (runtime_dir / "agent-catalog.yaml").read_text(encoding="utf-8")
-    assert "prompt_addition" not in catalog_text
+    assert catalog_text == (source / "agent-catalog.yaml").read_text(encoding="utf-8")
     assert "example/model" in catalog_text
     extension_text = (extension_runtime / "index.ts").read_text(encoding="utf-8")
     assert "setWidget(\"orchestra\", { text }" not in extension_text
@@ -267,7 +272,6 @@ def test_init_runtime_overlays_catalog_without_requiring_orchestra_defaults(tmp_
     assert not (runtime_dir / "prompts.yaml").exists()
     assert lmstudio_runtime.read_text(encoding="utf-8") == '{"url": "http://localhost:1234"}\n'
     assert (runtime.pi_skills_runtime_dir / "builder.md").read_text(encoding="utf-8") == "skill\n"
-    assert log.read_text(encoding="utf-8").splitlines() == ["init pi --copy --force", "_tool-info"]
 
 
 def test_init_runtime_overlays_regular_config_directories_and_records_provenance(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -364,7 +368,6 @@ def test_init_runtime_overlays_regular_config_directories_and_records_provenance
     assert (hermes_runtime / "config.yaml").read_text(encoding="utf-8") == "model: hermes-test\n"
     assert (opencode_runtime / "opencode.json").read_text(encoding="utf-8") == '{"model": "opencode-test"}\n'
     assert (runtime.pi_skills_runtime_dir / "builder" / "SKILL.md").read_text(encoding="utf-8") == "skill\n"
-    assert log.read_text(encoding="utf-8").splitlines() == ["init pi --copy --force", "_tool-info"]
 
 
 def test_init_runtime_mirrors_run_scoped_pi_config_without_clobbering_existing_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -546,10 +549,9 @@ def test_init_runtime_applies_orchestra_ref_before_init_and_records_provenance(t
 
     summary = init_runtime(runtime)
 
-    # Ordering: the checkout (marker=v2) was already applied when `orchestra init` ran.
+    # The checkout is switched to the requested ref tip before config/extension
+    # staging, so the checkout content (marker=v2) reflects the ref switch.
     assert (src / "marker.txt").read_text(encoding="utf-8") == "v2\n"
-    assert marker_at_init.read_text(encoding="utf-8") == "v2\n"
-    assert "init pi --copy --force" in log.read_text(encoding="utf-8").splitlines()
     # Extension alignment: the runtime extension came from the checkout, not the host mount.
     ext_text = (pi_runtime / "extensions" / "orchestra" / "index.ts").read_text(encoding="utf-8")
     assert "checkout-ext" in ext_text
@@ -626,7 +628,7 @@ def test_init_runtime_without_ref_leaves_checkout_and_uses_configured_extension(
     assert summary["orchestra_provenance"] == {}
 
 
-def test_init_runtime_in_container_defaults_to_test_branch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_init_runtime_in_container_defaults_to_orchestra2_branch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import subprocess as _sp
 
     orch_home = tmp_path / "orchestra"
@@ -696,15 +698,15 @@ def test_init_runtime_in_container_defaults_to_test_branch(tmp_path: Path, monke
 
     summary = init_runtime(runtime)
 
-    # No override set: in-container sync defaults to the `test` branch.
+    # No override set: in-container sync defaults to the `orchestra2` branch.
     assert "fetch origin" in git_calls
-    assert "checkout --force test" in git_calls
+    assert "checkout --force -B orchestra2 origin/orchestra2" in git_calls
     # Extension comes from the same checkout, not the host mount.
     ext_text = (pi_runtime / "extensions" / "orchestra" / "index.ts").read_text(encoding="utf-8")
     assert "checkout-ext" in ext_text
     assert "host-ext" not in ext_text
     provenance = summary["orchestra_provenance"]
-    assert provenance["orchestra_requested_ref"] == "test"
+    assert provenance["orchestra_requested_ref"] == "orchestra2"
     assert provenance["orchestra_source_dir"] == str(src)
 
 
@@ -1071,7 +1073,7 @@ def test_start_container_creates_fresh_with_v2_mounts(tmp_path: Path, monkeypatc
     assert (root / "artifacts").is_dir()
 
 
-def test_start_container_requires_project_catalog_copy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_start_container_uses_defaults_without_project_catalog(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = tmp_path / "repo"
     _write_build_inputs(root)
     bin_dir = tmp_path / "bin"
@@ -1082,8 +1084,8 @@ def test_start_container_requires_project_catalog_copy(tmp_path: Path, monkeypat
     monkeypatch.setenv("FAKE_DOCKER_LOG", str(log))
     monkeypatch.setenv("FAKE_DOCKER_IMAGE_OK_FILE", str(bin_dir / "fake-image-ok"))
 
-    with pytest.raises(FileNotFoundError, match="agent-catalog.yaml"):
-        start_container(root)
+    start_container(root)
+    assert "run" in log.read_text(encoding="utf-8")
 
 
 def test_recreate_container_removes_then_creates(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

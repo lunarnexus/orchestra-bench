@@ -1,7 +1,7 @@
 {
   "providers": {
     "vllm": {
-      "baseUrl": "http://192.168.1.237:8000/v1",
+      "baseUrl": "http://muthur.lunarnexus.local:8000/v1",
       "api": "openai-completions",
       "apiKey": "vllm",
       "models": [

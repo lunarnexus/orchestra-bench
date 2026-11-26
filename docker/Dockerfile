@@ -24,16 +24,20 @@ RUN gem install --no-document sinatra sqlite3 rack-test minitest
 
 ARG SOURCE_PLUGIN_CACHE_BUST="manual"
 ARG ORCHESTRA_BENCH_VERSION="0+unknown"
+ARG ORCHESTRA_BRANCH="orchestra2"
 ENV ORCHESTRA_BENCH_VERSION=$ORCHESTRA_BENCH_VERSION
 
-RUN echo "source/plugin cache bust: $SOURCE_PLUGIN_CACHE_BUST" && \
-    git clone "$ORCHESTRA_REPO_URL" "$ORCHESTRA_HOME/src" && \
-    python3 -m venv "$ORCHESTRA_HOME/.venv" && \
-    . "$ORCHESTRA_HOME/.venv/bin/activate" && \
+# Clone the Orchestra checkout on an explicit branch. SOURCE_PLUGIN_CACHE_BUST
+# changes on every `bench` build, which busts this layer so a rebuild always
+# re-fetches the current branch tip. No revision is pinned.
+RUN echo "source/plugin cache bust: $SOURCE_PLUGIN_CACHE_BUST (branch $ORCHESTRA_BRANCH)" && \
+    git clone --branch "$ORCHESTRA_BRANCH" "$ORCHESTRA_REPO_URL" "$ORCHESTRA_HOME/src" && \
+    python3 -m venv "$ORCHESTRA_HOME/src/.venv" && \
+    . "$ORCHESTRA_HOME/src/.venv/bin/activate" && \
     python3 -m pip install --upgrade pip && \
     python3 -m pip install -e "/opt/orchestra/src[dev]"
 
-ENV PATH="/opt/orchestra/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+ENV PATH="/opt/orchestra/src/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 #RUN pi install "$PI_LMSTUDIO_PLUGIN_URL"
 #RUN pi install "$PI_CODEGRAPH_PLUGIN_URL"

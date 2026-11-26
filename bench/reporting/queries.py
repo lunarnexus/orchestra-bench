@@ -816,6 +816,12 @@ def _parse_iso8601(value: str) -> datetime:
 
 
 def _extract_orchestra(result: TaskResult, run_dir: Path) -> dict[str, Any]:
+    # Saved events remain the source of truth when an older result snapshot
+    # contains metrics produced before the Orchestra2 parser was available.
+    if (run_dir / "artifacts/harness/events.jsonl").is_file() or any(
+        (run_dir / "artifacts/pi-sessions").rglob("*.jsonl")
+    ):
+        return extract_orchestra_metrics(run_dir)
     details = result.details if isinstance(result.details, dict) else {}
     candidate = details.get("orchestra") or result.orchestra
     if isinstance(candidate, dict) and candidate:

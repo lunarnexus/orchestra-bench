@@ -33,7 +33,11 @@ The `scripts/` directory contains compatibility wrappers for the same commands.
 ./01-start
 ```
 
-Builds/recreates the benchmark container and syncs runtime config for Pi/Orchestra and other harnesses.
+Builds/recreates the benchmark container from the latest `orchestra2` branch and syncs runtime config for Pi/Orchestra and other harnesses.
+
+Orchestra uses its repository defaults. Optionally place files under `config/orchestra/` to override them: the entire directory is copied recursively over the installed defaults, preserving file contents. You can override any files, including `agent-catalog.yaml`, `harnesses.yaml`, `config.yaml`, and `prompts.yaml`, or add supporting files. An empty directory uses defaults only.
+
+Automatic Pi runs wait for the session's queued/running jobs to finish, the consolidated Orchestra return to arrive, and the parent to settle before grading. Completion checks read Orchestra's queue directly.
 
 ## Run
 
@@ -56,6 +60,8 @@ Automatic task or suite run:
 ./02-run --auto smoke
 ./02-run --auto pi smoke-dependent-setup-chain
 ```
+
+Automatic targets accept substrings of task IDs or suite names: `./02-run --auto normal` selects the normal tasks. Exact task IDs and suite names take precedence; `all` runs every suite.
 
 `--verbose` is intended to stream more run detail. Current known issue: `--auto` output still needs operator UX cleanup so default mode shows brief milestones and verbose mode is proven with real public-command testing.
 

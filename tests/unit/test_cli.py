@@ -418,6 +418,7 @@ def test_run_public_harness_passthrough_routes_through_container_exec(tmp_path: 
         "HOME": f"{tmp_path}/.pi/home/run-1",
         "PI_CODING_AGENT_DIR": f"{tmp_path}/.pi/home/run-1/.pi/agent",
         "PI_ORCHESTRA_RUNTIME_DIR": f"{tmp_path}/.pi/home/run-1/.pi/agent/orchestra",
+        "ORCHESTRA_CONFIG": f"{tmp_path}/.pi/home/run-1/.pi/agent/orchestra",
     }
     payload = json.loads(capsys.readouterr().out)
     assert payload["command"] == ["pi", "config"]
@@ -486,6 +487,7 @@ def test_run_known_task_opens_prompted_session_before_harness(tmp_path: Path, mo
         "HOME": f"{tmp_path}/.pi/home/{run_id}",
         "PI_CODING_AGENT_DIR": f"{tmp_path}/.pi/home/{run_id}/.pi/agent",
         "PI_ORCHESTRA_RUNTIME_DIR": f"{tmp_path}/.pi/home/{run_id}/.pi/agent/orchestra",
+        "ORCHESTRA_CONFIG": f"{tmp_path}/.pi/home/{run_id}/.pi/agent/orchestra",
     }
     output = capsys.readouterr().out
     assert "] task: alpha-run" in output
@@ -640,6 +642,7 @@ def test_exec_passthrough_uses_tty_and_transcript_when_available(tmp_path: Path,
         "HOME": f"{tmp_path}/.pi/home/run-1",
         "PI_CODING_AGENT_DIR": f"{tmp_path}/.pi/home/run-1/.pi/agent",
         "PI_ORCHESTRA_RUNTIME_DIR": f"{tmp_path}/.pi/home/run-1/.pi/agent/orchestra",
+        "ORCHESTRA_CONFIG": f"{tmp_path}/.pi/home/run-1/.pi/agent/orchestra",
     }
 
 
@@ -958,6 +961,7 @@ def test_auto_run_routes_inside_container_and_maps_catalog(tmp_path: Path, monke
                 "HOME": f"{tmp_path}/.pi/home/run-1",
                 "PI_CODING_AGENT_DIR": f"{tmp_path}/.pi/home/run-1/.pi/agent",
                 "PI_ORCHESTRA_RUNTIME_DIR": f"{tmp_path}/.pi/home/run-1/.pi/agent/orchestra",
+                "ORCHESTRA_CONFIG": f"{tmp_path}/.pi/home/run-1/.pi/agent/orchestra",
             },
             "verbose": True,
         },
@@ -1264,6 +1268,7 @@ def test_auto_run_propagates_synced_runtime_summary_into_run_path(tmp_path: Path
         "HOME": "/workspace/.pi/home/run-1",
         "PI_CODING_AGENT_DIR": "/workspace/.pi/home/run-1/.pi/agent",
         "PI_ORCHESTRA_RUNTIME_DIR": "/workspace/.pi/home/run-1/.pi/agent/orchestra",
+        "ORCHESTRA_CONFIG": "/workspace/.pi/home/run-1/.pi/agent/orchestra",
     }
     assert seen["harness"] == ("fake-harness",)
 
@@ -1712,6 +1717,7 @@ def test_exec_routes_passthrough_harness_inside_container(tmp_path: Path, monkey
                 "HOME": "/workspace/.pi/home/run-1",
                 "PI_CODING_AGENT_DIR": "/workspace/.pi/home/run-1/.pi/agent",
                 "PI_ORCHESTRA_RUNTIME_DIR": "/workspace/.pi/home/run-1/.pi/agent/orchestra",
+                "ORCHESTRA_CONFIG": "/workspace/.pi/home/run-1/.pi/agent/orchestra",
             },
             "verbose": False,
             "interactive": False,
@@ -1758,6 +1764,7 @@ def test_exec_verbose_stream_flag_reaches_container_exec(tmp_path: Path, monkeyp
             "HOME": "/workspace/.pi/home/run-1",
             "PI_CODING_AGENT_DIR": "/workspace/.pi/home/run-1/.pi/agent",
             "PI_ORCHESTRA_RUNTIME_DIR": "/workspace/.pi/home/run-1/.pi/agent/orchestra",
+            "ORCHESTRA_CONFIG": "/workspace/.pi/home/run-1/.pi/agent/orchestra",
         },
         "verbose": True,
         "interactive": False,

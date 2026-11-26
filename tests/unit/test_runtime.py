@@ -5,9 +5,12 @@ from pathlib import Path
 import yaml
 
 from bench.runtime import (
+    DEFAULT_ORCHESTRA_REF,
     RuntimeEnvironment,
     _apply_orchestra_tools_override,
     _container_mounts,
+    _orchestra_ref,
+    _stage_orchestra_defaults,
     prepare_visible_tasks_root,
 )
 
@@ -153,14 +156,13 @@ def test_container_mounts_mounts_visible_tree_without_evaluator_mount(tmp_path: 
     )
 
 
-def test_apply_orchestra_tools_override_disables_by_setting_mode_off(tmp_path: Path, monkeypatch) -> None:
+def test_apply_orchestra_tools_override_disables_by_setting_default_mode_off(tmp_path: Path, monkeypatch) -> None:
     env = _env(tmp_path)
     config_path = env.orchestra_runtime_dir / "config.yaml"
     config_path.parent.mkdir(parents=True)
     config_path.write_text(
-        "mode: orchestrate\n"
-        "default_timeout: 1500\n"
-        "tools_enabled_by_default: true\n",
+        "default_mode: 'on'\n"
+        "default_timeout: 1500\n",
         encoding="utf-8",
     )
     monkeypatch.setenv("BENCH_ORCHESTRA_TOOLS_DEFAULT", "0")
@@ -169,21 +171,87 @@ def test_apply_orchestra_tools_override_disables_by_setting_mode_off(tmp_path: P
 
     assert result is False
     data = yaml.safe_load(config_path.read_text(encoding="utf-8"))
-    assert data["mode"] == "off"
+    # Orchestra2 accepts only on/off and has no orchestrate mode.
+    assert data["default_mode"] == "off"
+    assert "mode" not in data
     assert data["default_timeout"] == 1500
-    assert "tools_enabled_by_default" not in data
 
 
-def test_apply_orchestra_tools_override_enables_by_setting_orchestrate_mode(tmp_path: Path, monkeypatch) -> None:
+def test_apply_orchestra_tools_override_enables_by_setting_default_mode_on(tmp_path: Path, monkeypatch) -> None:
     env = _env(tmp_path)
     config_path = env.orchestra_runtime_dir / "config.yaml"
     config_path.parent.mkdir(parents=True)
-    config_path.write_text("mode: off\ndefault_timeout: 1500\n", encoding="utf-8")
+    config_path.write_text("default_mode: 'off'\ndefault_timeout: 1500\n", encoding="utf-8")
     monkeypatch.setenv("BENCH_ORCHESTRA_TOOLS_DEFAULT", "1")
 
     result = _apply_orchestra_tools_override(env)
 
     assert result is True
     data = yaml.safe_load(config_path.read_text(encoding="utf-8"))
-    assert data["mode"] == "orchestrate"
+    assert data["default_mode"] == "on"
+    assert "mode" not in data
     assert data["default_timeout"] == 1500
+
+
+def test_default_orchestra_ref_is_orchestra2() -> None:
+    assert DEFAULT_ORCHESTRA_REF == "orchestra2"
+
+
+def test_orchestra_ref_in_container_defaults_to_orchestra2(monkeypatch) -> None:
+    monkeypatch.delenv("BENCH_ORCHESTRA_REF", raising=False)
+    monkeypatch.setenv("BENCH_IN_CONTAINER", "1")
+    assert _orchestra_ref() == "orchestra2"
+
+
+def test_orchestra_ref_unset_outside_container_is_none(monkeypatch) -> None:
+    monkeypatch.delenv("BENCH_ORCHESTRA_REF", raising=False)
+    monkeypatch.delenv("BENCH_IN_CONTAINER", raising=False)
+    assert _orchestra_ref() is None
+
+
+def test_stage_orchestra_defaults_copies_repo_default_configs(tmp_path: Path, monkeypatch) -> None:
+    # Orchestra checkout root ships the authoritative default configs.
+    orch_home = tmp_path / "orchestra"
+    src = orch_home / "src"
+    src.mkdir(parents=True)
+    (src / "config.yaml").write_text("default_mode: 'on'\n", encoding="utf-8")
+    (src / "agent-catalog.yaml").write_text("default_role: intern\n", encoding="utf-8")
+    (src / "prompts.yaml").write_text("dispatch_ack: ok\n", encoding="utf-8")
+    monkeypatch.setenv("ORCHESTRA_HOME", str(orch_home))
+
+    env = _env(tmp_path)
+    env.orchestra_runtime_dir.mkdir(parents=True)
+
+    staged = _stage_orchestra_defaults(env)
+
+    assert set(staged) == {"config.yaml", "agent-catalog.yaml", "prompts.yaml"}
+    assert (env.orchestra_runtime_dir / "config.yaml").read_text() == "default_mode: 'on'\n"
+    assert (env.orchestra_runtime_dir / "agent-catalog.yaml").read_text() == "default_role: intern\n"
+
+
+def test_local_config_overrides_take_precedence_over_repo_defaults(tmp_path: Path, monkeypatch) -> None:
+    orch_home = tmp_path / "orchestra"
+    src = orch_home / "src"
+    src.mkdir(parents=True)
+    (src / "config.yaml").write_text("default_mode: 'on'\n", encoding="utf-8")
+    (src / "agent-catalog.yaml").write_text("default_role: intern\n", encoding="utf-8")
+    monkeypatch.setenv("ORCHESTRA_HOME", str(orch_home))
+
+    env = _env(tmp_path)
+    env.orchestra_runtime_dir.mkdir(parents=True)
+    env.orchestra_config_src.mkdir(parents=True)
+    (env.orchestra_config_src / "agent-catalog.yaml").write_text("# custom catalog\ndefault_role: builder\n", encoding="utf-8")
+    (env.orchestra_config_src / "custom.txt").write_text("arbitrary file\n")
+    (env.orchestra_config_src / "nested").mkdir()
+    (env.orchestra_config_src / "nested" / "asset.bin").write_bytes(b"\x00\xff")
+
+    _stage_orchestra_defaults(env)
+    from bench.runtime import _copy_tree_overlay
+
+    _copy_tree_overlay(env.orchestra_config_src, env.orchestra_runtime_dir)
+
+    # Local override wins for the catalog; the repo default config.yaml remains.
+    assert (env.orchestra_runtime_dir / "agent-catalog.yaml").read_text() == "# custom catalog\ndefault_role: builder\n"
+    assert (env.orchestra_runtime_dir / "config.yaml").read_text() == "default_mode: 'on'\n"
+    assert (env.orchestra_runtime_dir / "custom.txt").read_text() == "arbitrary file\n"
+    assert (env.orchestra_runtime_dir / "nested" / "asset.bin").read_bytes() == b"\x00\xff"

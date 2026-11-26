@@ -184,7 +184,7 @@ def _validate_role_configs(
             agent=_optional_str(config.get("agent"), f"roles.{role_name}.agent in {catalog_path}"),
             env=env,
             skills=_require_str_list(config.get("skills"), f"roles.{role_name}.skills in {catalog_path}"),
-            enabled=True,
+            enabled=config.get("enabled") not in (False, "disabled"),
             prompt_addition=_optional_str(
                 config.get("prompt_addition"), f"roles.{role_name}.prompt_addition in {catalog_path}"
             )
@@ -210,6 +210,8 @@ def _load_yaml(path: Path) -> dict[str, Any]:
 def load_agent_catalog(catalog_path: Path | str) -> dict[str, Any]:
     path = Path(catalog_path)
     data = _load_yaml(path)
+    if "harness_configs" not in data:
+        data["harness_configs"] = _load_yaml(path.with_name("harnesses.yaml"))
     default_role = _require_str(data.get("default_role"), f"default_role in {path}")
     harness_configs = _validate_harness_configs(data.get("harness_configs"), path)
     roles = _validate_role_configs(data.get("roles"), path, harness_configs)
