@@ -201,7 +201,7 @@ _CONSOLIDATED_RETURN_PATTERN = re.compile(r"\[orchestra:\s*\d+\s+subagents?\s+re
 def _is_consolidated_return(event: dict[str, Any]) -> bool:
     message = _event_message_payload(event)
     if message.get("role") == "user":
-        if _message_text(message).startswith("Orchestra return ("):
+        if _message_text(message).startswith(("Orchestra return (", "Orchestra report (")):
             return True
     return any(_CONSOLIDATED_RETURN_PATTERN.search(text) for text in _event_text_fragments(event))
 
@@ -1084,6 +1084,14 @@ class PiRpcHarness(BaseHarness):
         exit_code = self.stop()
         reported_exit_code = 0 if settled and self._last_settle_status == "settled" and exit_code == -9 else exit_code
         runtime_error = _event_runtime_error(self.events[task_start:])
+        if (
+            settled
+            and reported_exit_code in (None, 0)
+            and not _orchestra_dispatch_seen(self.events[task_start:])
+            and not _parent_doneish_seen(self.events[task_start:])
+        ):
+            settled = False
+            self._last_settle_status = "missing_parent_done"
         details = {
             "agent_settled_seen": self.agent_settled_seen,
             "command": list(self.command),
@@ -1107,6 +1115,7 @@ class PiRpcHarness(BaseHarness):
                 "task_deadline_exceeded": "task deadline exceeded before lifecycle completion",
                 "timeout": "timeout waiting for agent_settled",
                 "missing_settled": "missing agent_settled",
+                "missing_parent_done": "parent settled without emitting BENCH_PARENT_DONE",
                 "parent_not_done": "parent did not emit BENCH_PARENT_DONE before the completion timeout",
                 "children_active_after_parent_done": "children still active after parent done-ish",
                 "children_active_after_parent_exit": "children still active after parent exit",

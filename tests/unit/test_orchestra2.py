@@ -50,12 +50,17 @@ def test_missing_queue_does_not_get_created(tmp_path):
 
 def test_orchestra2_return_requires_user_message():
     from bench.harnesses.pi_rpc import _current_epoch_consolidated_report_seen
-    def event(role):
-        return {"type": "message_end", "message": {"role": role, "content": [{"type": "text", "text": "Orchestra return (success):\n- intern [succeeded]: done"}]}}
+    def event(role, text="Orchestra return (success):\n- intern [succeeded]: done"):
+        return {"type": "message_end", "message": {"role": role, "content": [{"type": "text", "text": text}]}}
     assert _current_epoch_consolidated_report_seen([event("user")])
     assert not _current_epoch_consolidated_report_seen([event("assistant")])
     dispatch = {"type": "tool_execution_end", "toolName": "orch_dispatch", "isError": False}
     assert not _current_epoch_consolidated_report_seen([event("user"), dispatch])
+    # New core-owned report format (orchestra2 a797efc+)
+    new_fmt = "Orchestra report (pi:parent-session) — all_succeeded\nRuns: run-1\n"
+    assert _current_epoch_consolidated_report_seen([event("user", new_fmt)])
+    assert not _current_epoch_consolidated_report_seen([event("assistant", new_fmt)])
+    assert not _current_epoch_consolidated_report_seen([event("user", new_fmt), dispatch])
 
 
 def test_effective_catalog_uses_runtime_overlay(tmp_path, monkeypatch):

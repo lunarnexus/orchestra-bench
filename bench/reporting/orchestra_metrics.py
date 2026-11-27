@@ -16,8 +16,14 @@ from .session_debug import classify_session
 
 _RETURN_HEADER_RE = re.compile(r"^Orchestra return \([^)]+\):\s*$", re.MULTILINE)
 _RETURN_STEP_RE = re.compile(r"^Step (\d+) — ([^\n]+?) \[(succeeded|failed|skipped)\]\s*$", re.MULTILINE)
+_REPORT_HEADER_RE = re.compile(r"^Orchestra report \([^)]+\) — [^\n]+$", re.MULTILINE)
+_REPORT_JOB_RE = re.compile(r"^  #(\d+) ([^\n]+?) \[(succeeded|failed|skipped)\] ([^\s]+)[ \t]*$", re.MULTILINE)
 _ACK_JOB_RE = re.compile(r"\b[0-9a-f]{32}:\d+\s+\([^)]+\)")
-_WAIT_RE = re.compile(r"\b(waiting|awaiting|do not poll while waiting|still waiting)\b", re.IGNORECASE)
+_WAIT_RE = re.compile(
+    r"\b(?:I(?:'m| am|'ll| will)?|we(?:'re| are|'ll| will)?)\s+"
+    r"(?:still\s+)?(?:wait|await)(?:ing)?\b|^\s*(?:still\s+)?(?:waiting|awaiting)\b",
+    re.IGNORECASE | re.MULTILINE,
+)
 _INTEGRATED_RE = re.compile(r"\b(integrat|advance the plan|final readiness summary|all acceptance criteria confirmed|synthesiz)\b", re.IGNORECASE)
 _NO_CHILD_REASON = "no reason recorded"
 
@@ -129,28 +135,30 @@ def _orchestra_summary_events(
     Message timestamps survive copied transcripts and normalized RPC events.
     Bundle + step identities preserve distinct jobs with the same role.
     """
-    if not _RETURN_HEADER_RE.match(text):
+    core_report = _REPORT_HEADER_RE.match(text) is not None
+    if not core_report and not _RETURN_HEADER_RE.match(text):
         return []
     bundle = sha256(text.encode()).hexdigest()
     identity = f"{message_timestamp}:{bundle}"
-    matches = list(_RETURN_STEP_RE.finditer(text))
+    matches = list((_REPORT_JOB_RE if core_report else _RETURN_STEP_RE).finditer(text))
     events: list[_SummaryEvent] = []
     for index, match in enumerate(matches):
-        step, role, status = match.groups()
+        step, role, status = match.groups()[:3]
+        child_id = match.group(4) if core_report else f"{identity}:{step}"
         end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
         body = text[match.end():end].strip()
         reason = " ".join(body.splitlines()[0].split())[:160] if body and status == "failed" else ""
         events.append(_SummaryEvent(
             role=role, status=status, timestamp=timestamp, text=match.group(),
-            child_id=f"{identity}:{step}", reason=reason,
+            child_id=child_id, reason=reason,
         ))
     return events
 
 
-def _completion_declared(message: dict[str, Any]) -> bool:
-    """Only a standalone sentinel in visible parent output declares completion."""
+def _parent_output(message: dict[str, Any]) -> str:
+    """Visible assistant prose, excluding thinking, code blocks and quotations."""
     if message.get("role") != "assistant":
-        return False
+        return ""
     content = message.get("content")
     if isinstance(content, str):
         text = content
@@ -160,8 +168,9 @@ def _completion_declared(message: dict[str, Any]) -> bool:
             if isinstance(block, dict) and block.get("type") == "text"
         )
     else:
-        return False
+        return ""
     fence = ""
+    lines: list[str] = []
     for raw_line in text.splitlines():
         line = raw_line.strip()
         if fence:
@@ -169,9 +178,14 @@ def _completion_declared(message: dict[str, Any]) -> bool:
                 fence = ""
         elif line.startswith(("```", "~~~")):
             fence = line[:3]
-        elif line == "BENCH_PARENT_DONE":
-            return True
-    return False
+        elif not line.startswith(">"):
+            lines.append(raw_line)
+    return "\n".join(lines)
+
+
+def _completion_declared(message: dict[str, Any]) -> bool:
+    """Only a standalone sentinel in visible parent output declares completion."""
+    return any(line.strip() == "BENCH_PARENT_DONE" for line in _parent_output(message).splitlines())
 
 
 def _dispatch_key(record: dict[str, str]) -> tuple[str, str, str]:
@@ -341,9 +355,6 @@ def _summarize_session(path: Path) -> _SessionEvidence:
             text = ""
             if isinstance(data, dict):
                 text = str(data.get("text") or "")
-            if text and _WAIT_RE.search(text):
-                if timestamp is not None:
-                    waiting_signals.append(timestamp)
             if text and _INTEGRATED_RE.search(text):
                 if timestamp is not None:
                     integration_signals.append(timestamp)
@@ -382,8 +393,6 @@ def _summarize_session(path: Path) -> _SessionEvidence:
                         }
                     )
                     pending_dispatch_roles.append(str(arguments.get("role") or "").strip())
-                    if timestamp is not None and _WAIT_RE.search(text):
-                        waiting_signals.append(timestamp)
         if role == "toolResult" and str(message.get("toolName") or "") == "orch_dispatch":
             tool_call_id = str(message.get("toolCallId") or "")
             if not tool_call_id or tool_call_id not in seen_dispatch_result_ids:
@@ -394,8 +403,6 @@ def _summarize_session(path: Path) -> _SessionEvidence:
                     dispatch_results.append(result)
                     if result["result"] == "accepted":
                         pending_dispatches += 1
-            if timestamp is not None and _WAIT_RE.search(text):
-                waiting_signals.append(timestamp)
         summaries = _orchestra_summary_events(
             text, timestamp=timestamp, message_timestamp=message.get("timestamp")
         ) if role == "user" else []
@@ -413,7 +420,7 @@ def _summarize_session(path: Path) -> _SessionEvidence:
         if summaries:
             continue
         if timestamp is not None:
-            if _WAIT_RE.search(text):
+            if kind == "main" and pending_dispatches and _WAIT_RE.search(_parent_output(message)):
                 waiting_signals.append(timestamp)
             if _INTEGRATED_RE.search(text):
                 integration_signals.append(timestamp)

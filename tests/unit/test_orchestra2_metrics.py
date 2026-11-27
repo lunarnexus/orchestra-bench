@@ -100,3 +100,42 @@ def test_structured_flag_wins_over_misleading_text(tmp_path, harness):
     m = extract_orchestra_metrics(tmp_path)
     assert m["dispatch_accepted"] == 0
     assert m["dispatch_rejected"] == 1
+
+
+@pytest.mark.parametrize("harness", [False, True])
+def test_core_report_counts_distinct_jobs_and_ignores_nested_headings(tmp_path, harness):
+    text = """Orchestra report (pi:parent) — all_succeeded
+Runs: run-a, run-b
+
+  #1 builder [succeeded] run-a:1
+      Implementation complete.
+        #99 verifier [failed] fake:99
+  #2 verifier [succeeded] run-a:2
+      Verified.
+  #1 builder [succeeded] run-b:1
+      Implementation complete.
+  #2 verifier [succeeded] run-b:2
+      Verified.
+"""
+    event = {"type": "message_end" if harness else "message", "message": {"role": "user", "content": [{"type": "text", "text": text}]}}
+    write_events(tmp_path, [event, event], harness=harness)
+    metrics = extract_orchestra_metrics(tmp_path)
+    assert metrics["child_sessions"]["completed"] == 4
+    assert metrics["child_sessions"]["failed"] == 0
+    assert metrics["roles_returned"] == ["builder", "verifier"]
+
+
+def test_core_report_failed_and_skipped_jobs(tmp_path):
+    text = """Orchestra report (pi:parent) — failed
+Runs: run-a
+
+  #1 builder [failed] run-a:1
+      Tests failed.
+  #2 verifier [skipped] run-a:2
+      Prerequisite failed.
+"""
+    write_events(tmp_path, [{"type": "message", "message": {"role": "user", "content": [{"type": "text", "text": text}]}}])
+    metrics = extract_orchestra_metrics(tmp_path)
+    assert metrics["child_sessions"]["failed"] == 1
+    assert metrics["child_sessions"]["skipped"] == 1
+    assert metrics["child_failure_reasons"] == {"Tests failed.": 1}

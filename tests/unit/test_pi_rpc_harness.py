@@ -452,6 +452,7 @@ def test_run_sends_only_task_prompt_by_default(tmp_path: Path) -> None:
             process.chunks.append('{"type":"response","command":"get_state","success":true,"data":{"sessionId":"sess-1"}}\n')
             return
         if command.get("type") == "prompt":
+            process.chunks.append('{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"BENCH_PARENT_DONE"}]}}\n')
             process.chunks.append('{"type":"agent_settled","message":"task settled"}\n')
             process.alive = False
 
@@ -466,7 +467,7 @@ def test_run_sends_only_task_prompt_by_default(tmp_path: Path) -> None:
     assert _sent_prompt_messages(process) == ["Build the thing."]
 
 
-def test_run_without_dispatch_does_not_require_doneish_even_when_status_snapshot_exists(tmp_path: Path) -> None:
+def test_run_without_dispatch_requires_sentinel_even_when_status_snapshot_exists(tmp_path: Path) -> None:
     from bench.harnesses.pi_rpc import PiRpcHarness
 
     def on_send(process: _FakeJsonlProcess, command: dict[str, object]) -> None:
@@ -493,8 +494,8 @@ def test_run_without_dispatch_does_not_require_doneish_even_when_status_snapshot
 
     result = harness.run(request)
 
-    assert result.status == "ok"
-    assert result.details["last_settle_status"] == "settled"
+    assert result.status == "lifecycle_failed"
+    assert result.details["last_settle_status"] == "missing_parent_done"
 
 
 def test_run_accepts_doneish_text_before_final_agent_settled(tmp_path: Path) -> None:
@@ -1306,7 +1307,7 @@ def test_run_times_out_when_children_stay_active_after_parent_exit(
     assert result.error == "children still active after parent wait timeout"
 
 
-def test_run_accepts_parent_settle_without_doneish_when_no_dispatch_observed(
+def test_run_rejects_parent_settle_without_sentinel_when_no_dispatch_observed(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1338,9 +1339,8 @@ def test_run_accepts_parent_settle_without_doneish_when_no_dispatch_observed(
 
     result = harness.run(request)
 
-    # No orch_dispatch was observed, so child-settle gating does not apply and the
-    # parent's agent_settled is sufficient; no doneish sentinel is required.
-    assert result.status == "ok"
-    assert result.details["last_settle_status"] == "settled"
+    # An idle parent has not completed the benchmark protocol without its sentinel.
+    assert result.status == "lifecycle_failed"
+    assert result.details["last_settle_status"] == "missing_parent_done"
     assert _sent_prompt_messages(process) == ["Build the thing."]
 
