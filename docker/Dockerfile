@@ -12,7 +12,7 @@ ENV ORCHESTRA_HOME=/opt/orchestra
 ENV PYTHONPATH=/opt/orchestra-bench
 
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends git curl ca-certificates openssh-client python3 python3-pip python3-venv ruby ruby-dev build-essential libsqlite3-dev pkg-config && \
+    apt-get install -y --no-install-recommends git curl ca-certificates openssh-client python3 python3-pip python3-venv ruby ruby-dev build-essential libsqlite3-dev pkg-config procps iproute2 lsof sqlite3 jq ripgrep && \
     rm -rf /var/lib/apt/lists/*
 
 RUN python3 -m pip install --break-system-packages --no-cache-dir fastapi uvicorn python-multipart pytest httpx django pyyaml
