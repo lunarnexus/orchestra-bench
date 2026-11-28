@@ -602,6 +602,9 @@ def _extract_tokens_from_pi_sessions(run_dir: Path) -> dict[str, Any]:
 
 
 def _extract_tokens(result: TaskResult, provenance: dict[str, Any], run_dir: Path | None = None) -> dict[str, Any]:
+    usage = extract_usage_metrics(run_dir) if run_dir is not None else {}
+    if (usage.get("all_sessions") or {}).get("api_calls", 0) > 0:
+        return usage
     details = result.details if isinstance(result.details, dict) else {}
     for candidate in (
         result.tokens,
@@ -612,9 +615,7 @@ def _extract_tokens(result: TaskResult, provenance: dict[str, Any], run_dir: Pat
     ):
         if isinstance(candidate, dict) and candidate:
             return dict(candidate)
-    if run_dir is not None:
-        return extract_usage_metrics(run_dir)
-    return {}
+    return usage
 
 
 def _extract_timing(result: TaskResult) -> dict[str, Any]:

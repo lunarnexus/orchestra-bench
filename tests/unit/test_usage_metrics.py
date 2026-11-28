@@ -19,6 +19,27 @@ def _usage(input_tokens: int, output_tokens: int, total_tokens: int) -> dict[str
     return {"input": input_tokens, "output": output_tokens, "totalTokens": total_tokens}
 
 
+def test_context_includes_cached_input_without_changing_usage_totals(tmp_path: Path) -> None:
+    usage = {"input": 1644, "cacheRead": 73728, "cacheWrite": 20, "cacheWrite1h": 10, "output": 100, "totalTokens": 75502}
+    _session(tmp_path / "artifacts/pi-sessions/parent.jsonl", "parent", {"type": "message", "message": {"role": "assistant", "usage": usage}})
+    metrics = extract_usage_metrics(tmp_path)
+    assert metrics["parent_session"]["final_context_tokens"] == 75402
+    assert metrics["parent_session"]["max_context_tokens"] == 75402
+    assert metrics["parent_session"]["input_tokens"] == 1644
+    assert metrics["parent_session"]["total_tokens"] == 75502
+
+
+def test_reports_refresh_stale_context_from_saved_usage(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+    from bench.reporting.queries import _extract_tokens
+
+    _session(tmp_path / "artifacts/pi-sessions/parent.jsonl", "parent", {"type": "message", "message": {"role": "assistant", "usage": {"input": 1644, "cacheRead": 73728, "output": 100}}})
+    result = SimpleNamespace(tokens={"parent_session": {"final_context_tokens": 1644}}, details={})
+    metrics = _extract_tokens(result, {}, tmp_path)
+    assert metrics["parent_session"]["final_context_tokens"] == 75372
+    assert result.tokens["parent_session"]["final_context_tokens"] == 1644
+
+
 def test_harness_only_usage_populates_parent_and_all_context_from_input(tmp_path: Path) -> None:
     _write_jsonl(
         tmp_path / "artifacts" / "harness" / "events.jsonl",

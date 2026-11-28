@@ -72,7 +72,7 @@ def _add_call(bucket: dict[str, Any], usage: dict[str, Any], *, update_context: 
     bucket["total_tokens"] += _usage_total(usage)
     bucket["api_calls"] += 1
     if update_context:
-        context_tokens = input_tokens
+        context_tokens = input_tokens + cache_read + cache_write
         bucket["final_context_tokens"] = context_tokens
         current_max = bucket["max_context_tokens"]
         bucket["max_context_tokens"] = context_tokens if current_max is None else max(current_max, context_tokens)

@@ -272,6 +272,7 @@ def _pair_dispatch_records(
                     "job_count": result.get("job_count", "0"),
                 }
             )
+            used.append(True)
         else:
             used[target] = True
             records[target]["result"] = result["result"]
@@ -439,6 +440,126 @@ def _summarize_session(path: Path) -> _SessionEvidence:
     )
 
 
+def _recorded_observations(run_root: Path) -> dict[str, Any]:
+    """Parent-only facts, with per-source ordering and physical transcript lines.
+
+    Jobs without a recorded return are not asserted to be running. No state is
+    inferred from child prose, process exits, or an unidentifiable acknowledgement.
+    """
+    parents: dict[str, tuple[Path, int]] = {}
+    for path in sorted((run_root / "artifacts/pi-sessions").rglob("*.jsonl")):
+        if classify_session(path) == "worker":
+            continue
+        events = _read_jsonl_events(path)
+        session_id = next((str(event.get("id") or "") for event in events if event.get("type") == "session"), "")
+        if any(event.get("type") == "message" for event in events) and classify_session(path, session_id=session_id) != "worker":
+            key = session_id or str(path)
+            if key not in parents or len(events) > parents[key][1]:
+                parents[key] = (path, len(events))
+    sources = [path for path, _ in parents.values()]
+    harness = run_root / "artifacts/harness/events.jsonl"
+    if not sources and harness.is_file():
+        sources = [harness]
+    observed: dict[str, Any] = {
+        "available": False, "sources": [], "dispatch_accepted": None,
+        "status_actions": None, "events": [], "unparsed_records": [],
+    }
+    accepted = 0
+    actions: Counter[str] = Counter()
+    for path in sources:
+        try:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        relative = path.relative_to(run_root).as_posix()
+        pending: set[str] = set()
+        ledger_known = True
+        seen_calls: set[str] = set()
+        seen_results: set[str] = set()
+        for number, line in enumerate(lines, 1):
+            if not line.strip():
+                continue
+            reference = f"{relative}:{number}"
+            try:
+                event = json.loads(line)
+                if not isinstance(event, dict):
+                    raise ValueError("not an event")
+            except ValueError:
+                observed["unparsed_records"].append(reference)
+                ledger_known = False
+                continue
+            observed["available"] = True
+            if relative not in observed["sources"]:
+                observed["sources"].append(relative)
+            kind = event.get("type")
+            message = event.get("message", {})
+            if isinstance(message, str):
+                try:
+                    message = ast.literal_eval(message)
+                except (ValueError, SyntaxError):
+                    message = {}
+            if not isinstance(message, dict):
+                message = {}
+            timestamp = _parse_timestamp(event.get("timestamp")) or _parse_timestamp(message.get("timestamp"))
+            location = {"reference": reference, "timestamp": timestamp.isoformat() if timestamp else None}
+            calls = []
+            result = None
+            if path == harness:
+                if kind == "tool_execution_start":
+                    calls = [{"name": event.get("toolName"), "id": event.get("toolCallId"), "arguments": event.get("args") or event.get("arguments") or {}}]
+                elif kind == "tool_execution_end" and event.get("toolName") == "orch_dispatch":
+                    payload = event.get("result")
+                    result = dict(payload) if isinstance(payload, dict) else {}
+                    result.update(toolCallId=event.get("toolCallId"), isError=event.get("isError", result.get("isError")))
+            elif kind == "message":
+                if message.get("role") == "assistant" and isinstance(message.get("content"), list):
+                    calls = [block for block in message["content"] if isinstance(block, dict) and block.get("type") == "toolCall"]
+                elif message.get("role") == "toolResult" and message.get("toolName") == "orch_dispatch":
+                    result = message
+            for call in calls:
+                if call.get("name") != "orch_status":
+                    continue
+                call_id = str(call.get("id") or "")
+                if call_id and call_id in seen_calls:
+                    continue
+                if call_id:
+                    seen_calls.add(call_id)
+                arguments = call.get("arguments")
+                action = str(arguments.get("action") or "unspecified") if isinstance(arguments, dict) else "unspecified"
+                actions[action] += 1
+                observed["events"].append({"kind": "status_call", "action": action, **location})
+            if result is not None:
+                call_id = str(result.get("toolCallId") or "")
+                if call_id and call_id in seen_results:
+                    continue
+                if call_id:
+                    seen_results.add(call_id)
+                if result.get("isError") is False:
+                    accepted += 1
+                    jobs = sorted({match.split()[0] for match in _ACK_JOB_RE.findall(_message_text(result))})
+                    pending.update(jobs)
+                    ledger_known = ledger_known and bool(jobs)
+                    observed["events"].append({"kind": "dispatch_accepted", "job_ids": jobs, **location})
+                elif result.get("isError") is not True:
+                    ledger_known = False
+            if kind not in ({"message_end"} if path == harness else {"message"}):
+                continue
+            text = _message_text(message)
+            if message.get("role") == "user" and _REPORT_HEADER_RE.match(text):
+                returned = sorted({summary.child_id for summary in _orchestra_summary_events(text, timestamp=timestamp)})
+                pending.difference_update(returned)
+                observed["events"].append({"kind": "consolidated_report", "job_ids": returned, **location})
+            elif message.get("role") == "user" and _RETURN_HEADER_RE.match(text):
+                # Older returns carry step numbers rather than stable job IDs.
+                ledger_known = False
+            if _completion_declared(message):
+                observed["events"].append({"kind": "completion_sentinel", "jobs_without_recorded_return": sorted(pending) if ledger_known else None, **location})
+    if observed["available"]:
+        observed["dispatch_accepted"] = accepted
+        observed["status_actions"] = dict(actions)
+    return observed
+
+
 def _empty_metrics() -> dict[str, Any]:
     return {
         "dispatch_attempts": None,
@@ -526,6 +647,7 @@ def extract_orchestra_metrics(run_dir: Path | str) -> dict[str, Any]:
     debug_dir = run_root / "artifacts" / "orchestra-debug"
 
     metrics = _empty_metrics()
+    metrics["observations"] = _recorded_observations(run_root)
     dispatch_reasons: Counter[str] = Counter()
     role_started: list[str] = []
     role_returned: list[str] = []

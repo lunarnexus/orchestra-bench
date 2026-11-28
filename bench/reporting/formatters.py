@@ -726,6 +726,35 @@ def _summarize_multiline(value: object) -> str:
     return lines[-1]
 
 
+def _format_recorded_observations(observed: dict[str, Any]) -> list[str]:
+    body = ["", "=== recorded parent observations ==="]
+    if not observed.get("available"):
+        return body + ["observations: unavailable"]
+    actions = observed.get("status_actions") or {}
+    body.extend([
+        f"accepted dispatches: {observed.get('dispatch_accepted')}",
+        "orch_status calls: " + (" ".join(f"{action}={count}" for action, count in sorted(actions.items())) or "none recorded"),
+        "scope: parent acknowledgements and returns; job IDs without returns do not establish process state",
+    ])
+    for event in observed.get("events", []):
+        kind = event.get("kind")
+        if kind == "status_call":
+            text = f"orch_status action={event.get('action')}"
+        elif kind == "dispatch_accepted":
+            text = "dispatch accepted; jobs=" + (", ".join(event.get("job_ids") or []) or "unidentified")
+        elif kind == "consolidated_report":
+            text = "report received; jobs=" + (", ".join(event.get("job_ids") or []) or "unidentified")
+        elif kind == "completion_sentinel":
+            jobs = event.get("jobs_without_recorded_return")
+            text = "BENCH_PARENT_DONE; jobs without recorded return=" + ("unknown" if jobs is None else ", ".join(jobs) or "none")
+        else:
+            continue
+        body.append(f"{event.get('timestamp') or 'time unavailable'} | {text} | {event.get('reference')}")
+    if observed.get("unparsed_records"):
+        body.append("unparsed records: " + ", ".join(observed["unparsed_records"]))
+    return body
+
+
 def format_run_detail(entry: ReportEntry) -> str:
     artifacts = entry.artifact_paths if isinstance(entry.artifact_paths, dict) else {}
     run_ref = f"{entry.run_id}-{entry.task_id}"
@@ -889,6 +918,7 @@ def format_run_detail(entry: ReportEntry) -> str:
         f"returned={_fmt_list(roles.get('returned'))}",
     ])
 
+    body.extend(_format_recorded_observations(_entry_orchestra_mapping(entry, "observations")))
     body.extend(["", "=== diagnostics ==="])
     if outcome != "pass":
         runner_bits = []

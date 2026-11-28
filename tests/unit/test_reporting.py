@@ -230,8 +230,8 @@ def test_collect_results_reads_persisted_pi_session_usage_and_formats_tokens(tmp
     assert entry.tokens["child_session_ids"] == ["child-session-1"]
     assert entry.tokens["main_session"]["cache_write_tokens"] == 12
     assert entry.tokens["children_sessions"]["cache_write_tokens"] == 2
-    assert entry.tokens["parent_session"]["final_context_tokens"] == 100
-    assert entry.tokens["children_sessions"]["final_context_tokens"] == 20
+    assert entry.tokens["parent_session"]["final_context_tokens"] == 115
+    assert entry.tokens["children_sessions"]["final_context_tokens"] == 21
     assert entry.tokens["all_sessions"]["total_tokens"] == 210
     assert entry.tokens["all_sessions"]["input_tokens"] == 138
     assert entry.tokens["all_sessions"]["output_tokens"] == 51
@@ -248,8 +248,8 @@ def test_collect_results_reads_persisted_pi_session_usage_and_formats_tokens(tmp
     assert "all      : total=210 input=138 output=51 reasoning=13 cache_read=7 cache_write=14 calls=5" in detail
     assert "parent   : total=177 input=114 output=45 reasoning=11 cache_read=6 cache_write=12 calls=3" in detail
     assert "children : total=33 input=24 output=6 reasoning=2 cache_read=1 cache_write=2 calls=2" in detail
-    assert "parent   : final=100 max=100 compactions=1" in detail
-    assert "children : final=20 max=20 compactions=0" in detail
+    assert "parent   : final=115 max=115 compactions=1" in detail
+    assert "children : final=21 max=21 compactions=0" in detail
     assert "parent   : orchestra-main-1" in detail
     assert "children : child-session-1" in detail
 
