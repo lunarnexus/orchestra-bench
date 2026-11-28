@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -25,18 +26,42 @@ async function waitForHealth(base: string = BASE) {
   throw new Error("server did not become healthy");
 }
 
-test("browser homepage documents the approval workflow", async () => {
-  const runDir = await mkdtemp(join(tmpdir(), "approval-queue-test-"));
-  const child = spawn("node", ["--experimental-strip-types", "src/server.ts"], {
+function startServer(port: number, runDir: string) {
+  return spawn("node", ["--experimental-strip-types", "src/server.ts"], {
     env: {
       ...process.env,
-      PORT: String(PORT - 1),
+      PORT: String(port),
       APPROVAL_QUEUE_DATA_FILE: join(runDir, "queue.json"),
       APPROVAL_QUEUE_UPLOAD_DIR: join(runDir, "uploads"),
       APPROVAL_QUEUE_ADMIN_TOKEN: "queue-admin",
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
+}
+
+async function stopServer(child: ChildProcess) {
+  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
+  const closed = once(child, "close");
+  const forceStop = setTimeout(() => child.kill("SIGKILL"), 2000);
+  try {
+    child.kill("SIGTERM");
+    await closed;
+  } finally {
+    clearTimeout(forceStop);
+  }
+}
+
+async function cleanup(child: ChildProcess, runDir: string) {
+  try {
+    await stopServer(child);
+  } finally {
+    await rm(runDir, { recursive: true, force: true });
+  }
+}
+
+test("browser homepage documents the approval workflow", async () => {
+  const runDir = await mkdtemp(join(tmpdir(), "approval-queue-test-"));
+  const child = startServer(PORT - 1, runDir);
 
   try {
     await waitForHealth(`http://127.0.0.1:${PORT - 1}`);
@@ -54,22 +79,13 @@ test("browser homepage documents the approval workflow", async () => {
     assert.match(html, /GET \/admin\/submissions\/\{id\}\/history/);
     assert.match(html, /X-Admin-Token/);
   } finally {
-    child.kill("SIGTERM");
-    await rm(runDir, { recursive: true, force: true });
+    await cleanup(child, runDir);
   }
 });
 
 test("approval flow, public visibility, and persistence", async () => {
-  const child = spawn("node", ["--experimental-strip-types", "src/server.ts"], {
-    env: {
-      ...process.env,
-      PORT: String(PORT),
-      APPROVAL_QUEUE_DATA_FILE: ".test-approval-queue.json",
-      APPROVAL_QUEUE_UPLOAD_DIR: ".test-uploads",
-      APPROVAL_QUEUE_ADMIN_TOKEN: "queue-admin",
-    },
-    stdio: ["ignore", "pipe", "pipe"],
-  });
+  const runDir = await mkdtemp(join(tmpdir(), "approval-queue-test-"));
+  let child = startServer(PORT, runDir);
 
   try {
     await waitForHealth();
@@ -104,31 +120,25 @@ test("approval flow, public visibility, and persistence", async () => {
     assert.equal(payload.total, 1);
     assert.equal(payload.items[0].status, "approved");
     assert.match(payload.items[0].body_html, /&lt;script&gt;/);
+
+    await stopServer(child);
+    child = startServer(PORT, runDir);
+    await waitForHealth();
+    const persisted = await (await fetch(`${BASE}/public/submissions`)).json();
+    assert.equal(persisted.total, 1);
+    assert.equal(persisted.items[0].id, submission.id);
+    assert.equal(persisted.items[0].status, "approved");
   } finally {
-    child.kill("SIGTERM");
+    await cleanup(child, runDir);
   }
 });
 
 test("rejects traversal attachment names", async () => {
-  const child = spawn("node", ["--experimental-strip-types", "src/server.ts"], {
-    env: {
-      ...process.env,
-      PORT: String(PORT + 1),
-      APPROVAL_QUEUE_DATA_FILE: ".test-approval-queue-2.json",
-      APPROVAL_QUEUE_UPLOAD_DIR: ".test-uploads-2",
-      APPROVAL_QUEUE_ADMIN_TOKEN: "queue-admin",
-    },
-    stdio: ["ignore", "pipe", "pipe"],
-  });
+  const runDir = await mkdtemp(join(tmpdir(), "approval-queue-test-"));
+  const child = startServer(PORT + 1, runDir);
 
   try {
-    for (let index = 0; index < 40; index += 1) {
-      try {
-        const response = await fetch(`http://127.0.0.1:${PORT + 1}/health`);
-        if (response.ok) break;
-      } catch {}
-      await wait(100);
-    }
+    await waitForHealth(`http://127.0.0.1:${PORT + 1}`);
 
     const response = await fetch(`http://127.0.0.1:${PORT + 1}/submissions`, {
       method: "POST",
@@ -143,6 +153,6 @@ test("rejects traversal attachment names", async () => {
     });
     assert.equal(response.status, 422);
   } finally {
-    child.kill("SIGTERM");
+    await cleanup(child, runDir);
   }
 });

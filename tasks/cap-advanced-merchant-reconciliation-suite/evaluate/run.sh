@@ -157,19 +157,49 @@ def _json(body: str) -> dict:
 
 
 def _has_route_reference(payload: str, method: str, path: str) -> bool:
-    """Accept route documentation or HTML controls with equivalent parameter names."""
-    payload = re.sub(r"\{[A-Za-z_][A-Za-z0-9_]*\}", "{parameter}", payload)
-    path = re.sub(r"\{[A-Za-z_][A-Za-z0-9_]*\}", "{parameter}", path)
-    lowered = payload.lower()
-    if f"{method} {path}" in payload:
+    """Read rendered route documentation and controls, normalizing parameter names."""
+    class RouteDocumentation(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.parts = []
+            self.controls = []
+            self.ignored = 0
+
+        def handle_starttag(self, tag, attrs):
+            if tag in {"script", "style"}:
+                self.ignored += 1
+            if self.ignored:
+                return
+            if tag in {"li", "p", "div", "tr", "td", "th", "br", "pre"}:
+                self.parts.append(" ")
+            attrs = dict(attrs)
+            if tag == "a" and attrs.get("href"):
+                self.controls.append(("GET", attrs["href"]))
+            if tag == "form" and attrs.get("action"):
+                self.controls.append(((attrs.get("method") or "get").strip().upper(), attrs["action"]))
+
+        def handle_endtag(self, tag):
+            if tag in {"script", "style"}:
+                self.ignored = max(0, self.ignored - 1)
+            elif not self.ignored and tag in {"li", "p", "div", "tr", "td", "th", "pre"}:
+                self.parts.append(" ")
+
+        def handle_data(self, data):
+            if not self.ignored:
+                self.parts.append(data)
+
+    def normalize(text):
+        return re.sub(r"\{[A-Za-z_][A-Za-z0-9_]*\}", "{parameter}", text)
+
+    parser = RouteDocumentation()
+    parser.feed(payload)
+    path = normalize(path)
+    text = normalize("".join(parser.parts))
+    pattern = rf"\b{re.escape(method)}\s+{re.escape(path)}(?=$|[\s?&#\"'(),;:])"
+    if re.search(pattern, text):
         return True
-    if method == "GET":
-        return f'href="{path}"' in payload or f"href='{path}'" in payload
-    if method == "POST":
-        has_action = f'action="{path}"' in payload or f"action='{path}'" in payload
-        has_method = 'method="post"' in lowered or "method='post'" in lowered
-        return has_action and has_method
-    return False
+    return any(control_method == method and normalize(action.split("?", 1)[0]) == path
+               for control_method, action in parser.controls)
 
 
 def _start_server(workspace: Path, db_path: Path, port: int):

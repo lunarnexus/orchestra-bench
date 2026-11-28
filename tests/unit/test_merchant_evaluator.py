@@ -126,6 +126,28 @@ def test_route_documentation_accepts_equivalent_parameter_names(evaluator, param
 
 
 @pytest.mark.parametrize("documentation", [
+    '<li><code>POST</code> <code>/admin/exceptions/{exception_id}/decision</code></li>',
+    '<tr><td>POST</td><td>/admin/exceptions/{exception_id}/decision</td></tr>',
+    '<p><strong>POST</strong>\n<code>/admin/exceptions/&#123;exception_id&#125;/decision</code></p>',
+    '<form method="post" action="/admin/exceptions/{exception_id}/decision"><button>Decide</button></form>',
+])
+def test_route_documentation_accepts_rendered_html_and_controls(evaluator, documentation):
+    assert evaluator["_has_route_reference"](documentation, "POST", "/admin/exceptions/{id}/decision")
+
+
+@pytest.mark.parametrize("documentation", [
+    '<!-- POST /admin/exceptions/{id}/decision -->',
+    '<script>const route = "POST /admin/exceptions/{id}/decision";</script>',
+    '<style>/* POST /admin/exceptions/{id}/decision */</style>',
+    '<p>POST /admin/exceptions/{id}/decision-unrelated</p>',
+    '<form method="post" action="/other"></form><form method="get" action="/admin/exceptions/{id}/decision"></form>',
+    '<code>GET</code> <code>/admin/exceptions/{id}/decision</code>',
+])
+def test_route_documentation_rejects_hidden_or_unrelated_references(evaluator, documentation):
+    assert not evaluator["_has_route_reference"](documentation, "POST", "/admin/exceptions/{id}/decision")
+
+
+@pytest.mark.parametrize("documentation", [
     "GET /admin/exceptions/{exception_id}/decision",
     "POST /admin/other/{exception_id}/decision",
     "POST /admin/exceptions/{exception_id}/delete",

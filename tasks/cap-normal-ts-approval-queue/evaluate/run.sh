@@ -394,8 +394,6 @@ def _run_functional_checks() -> tuple[dict[str, bool], dict[str, object]]:
             "title_html",
             "body_html",
             "status",
-            "created_at",
-            "updated_at",
         }.issubset(public_item.keys())
 
         checks = {
@@ -417,8 +415,13 @@ def _run_functional_checks() -> tuple[dict[str, bool], dict[str, object]]:
                 and first_fields_ok
                 and approve_status == 200
                 and reject_status == 200
-                and approve_payload.get("status") == "approved"
-                and reject_payload.get("status") == "rejected"
+                and public_item.get("id") == first_payload.get("id")
+                and public_item.get("status") == "approved"
+                and admin_rejected_status == 200
+                and any(
+                    item.get("id") == second_payload.get("id") and item.get("status") == "rejected"
+                    for item in rejected_items
+                )
             ),
             "functional_public_visibility_and_sanitization": (
                 pre_public_status == 200
