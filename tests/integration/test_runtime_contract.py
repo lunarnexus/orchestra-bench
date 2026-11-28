@@ -564,7 +564,7 @@ def test_init_runtime_applies_orchestra_ref_before_init_and_records_provenance(t
     assert provenance["orchestra_sha"]
     assert provenance["orchestra_source_dir"] == str(src)
     # Provenance is persisted for run metadata.
-    record = json.loads((tmp_path / "artifacts" / "runtime-config-sync.json").read_text(encoding="utf-8"))
+    record = json.loads((tmp_path / "artifacts" / runtime.run_id / "runtime-config-sync.json").read_text(encoding="utf-8"))
     assert record["orchestra_provenance"]["orchestra_requested_ref"] == "feature-branch"
 
 
@@ -810,7 +810,7 @@ def test_init_runtime_persists_effective_overlay_summary_for_run_metadata(tmp_pa
 
     summary = init_runtime(runtime)
 
-    record_path = artifacts_root / "runtime-config-sync.json"
+    record_path = artifacts_root / runtime.run_id / "runtime-config-sync.json"
     assert record_path.is_file()
     assert not (results_root / "runtime-config-sync.json").exists()
     record = json.loads(record_path.read_text(encoding="utf-8"))

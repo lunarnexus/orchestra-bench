@@ -401,7 +401,7 @@ def _require_orchestra_extension_source(env: RuntimeEnvironment, *, prefer_check
 
 
 def runtime_config_sync_path(env: RuntimeEnvironment) -> Path:
-    return env.artifacts_root / RUNTIME_CONFIG_SYNC_FILENAME
+    return env.artifacts_root / env.run_id / RUNTIME_CONFIG_SYNC_FILENAME
 
 
 def runtime_config_sync_legacy_path(env: RuntimeEnvironment) -> Path:
@@ -446,7 +446,10 @@ def _persist_runtime_config_summary(env: RuntimeEnvironment, summary: dict[str, 
 
 def load_runtime_config_summary(env: RuntimeEnvironment | None = None) -> dict[str, object]:
     runtime = env if env is not None else RuntimeEnvironment.from_env()
-    for path in (runtime_config_sync_path(runtime), runtime_config_sync_legacy_path(runtime)):
+    paths = [runtime_config_sync_path(runtime)]
+    if env is None and not os.environ.get("BENCH_RUN_ID"):
+        paths.extend((runtime.artifacts_root / RUNTIME_CONFIG_SYNC_FILENAME, runtime_config_sync_legacy_path(runtime)))
+    for path in paths:
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -614,6 +617,7 @@ def sync_runtime_config(env: RuntimeEnvironment) -> dict[str, object]:
     skills_snapshot = snapshot_aux_skills(env.pi_skills_src)
 
     summary: dict[str, object] = {
+        "run_id": env.run_id,
         "home_dir": str(home_dir),
         "orchestra_runtime_version": _orchestra_runtime_version(),
         "orchestra_provenance": orchestra_provenance or {},
@@ -655,8 +659,10 @@ def _require_docker() -> str:
     return executable
 
 
-def _run_docker(args: Sequence[str], *, stream_output: bool = False) -> subprocess.CompletedProcess[str]:
+def _run_docker(args: Sequence[str], *, stream_output: bool = False, timeout: float | None = None) -> subprocess.CompletedProcess[str]:
     run_kwargs: dict[str, object] = {"text": True}
+    if timeout is not None:
+        run_kwargs["timeout"] = timeout
     if not stream_output:
         run_kwargs["capture_output"] = True
     completed = subprocess.run([_require_docker(), *args], **run_kwargs)
@@ -709,6 +715,7 @@ def container_exec(
     interactive: bool = False,
     tty: bool = False,
     transcript_path: Path | str | None = None,
+    timeout: float | None = None,
 ) -> subprocess.CompletedProcess[str]:
     docker_command = _build_container_exec_command(
         command,
@@ -719,6 +726,8 @@ def container_exec(
         tty=tty,
     )
     run_kwargs: dict[str, object] = {"text": True}
+    if timeout is not None:
+        run_kwargs["timeout"] = timeout
     if interactive and tty and transcript_path is not None:
         script_executable = shutil.which("script")
         if script_executable is None:

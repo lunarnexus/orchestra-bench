@@ -755,6 +755,8 @@ def test_run_all_routes_suites_in_order(tmp_path: Path, monkeypatch, capsys) -> 
     monkeypatch.setattr("bench.cli.CommandHarness.from_resolved_config", classmethod(fake_from_resolved_config), raising=False)
     monkeypatch.setattr("bench.cli.run_and_grade", fake_run_and_grade, raising=False)
 
+    monkeypatch.setattr("bench.cli._inside_container", lambda: False)
+    monkeypatch.setattr(bench_cli, "_run_auto_target_from_host", lambda args: bench_cli.cmd_run_suite(args))
     assert main(["run", "all", "--tasks-root", str(task_root), "--root", str(tmp_path), "--catalog", str(catalog_path), "--auto"]) == 0
 
     output = capsys.readouterr().out
@@ -922,6 +924,12 @@ def test_run_rejects_host_side_benchmark_runs_without_auto(monkeypatch, capsys, 
 
 def test_auto_run_routes_inside_container_and_maps_catalog(tmp_path: Path, monkeypatch, capsys, argv, expected_command) -> None:
     monkeypatch.chdir(tmp_path)
+    task_id = "pi" if argv == ["run", "--auto", "pi"] else "alpha-run"
+    _write_task(tmp_path / "tasks" / task_id, task_id=task_id)
+    argv = [*argv, "--tasks-root", str(tmp_path / "tasks")]
+    expected_command = ["alpha-run" if part == "smoke" else part for part in expected_command]
+    monkeypatch.setattr(bench_cli, "_prepare_runner_for_run", lambda args: None)
+    monkeypatch.setattr(bench_cli, "_reset_runner_after_task", lambda args, task_id: None)
     # The inner agent-phase run defers grading to the host; the flag is always
     # appended by _auto_inner_argv for auto runs.
     expected_command = [*expected_command, "--agent-phase"]
@@ -951,17 +959,13 @@ def test_auto_run_routes_inside_container_and_maps_catalog(tmp_path: Path, monke
 
     assert main(argv) == 0
     assert calls == [
-        {"command": list(SYNC_COMMAND), "workdir": Path("/bench"), "env": {"BENCH_IN_CONTAINER": "1", "BENCH_RUN_ID": "run-1"}, "verbose": False},
         {
             "command": expected_command,
             "workdir": Path("/bench"),
             "env": {
                 "BENCH_IN_CONTAINER": "1",
                 "BENCH_RUN_ID": "run-1",
-                "HOME": f"{tmp_path}/.pi/home/run-1",
-                "PI_CODING_AGENT_DIR": f"{tmp_path}/.pi/home/run-1/.pi/agent",
-                "PI_ORCHESTRA_RUNTIME_DIR": f"{tmp_path}/.pi/home/run-1/.pi/agent/orchestra",
-                "ORCHESTRA_CONFIG": f"{tmp_path}/.pi/home/run-1/.pi/agent/orchestra",
+                "BENCH_INITIALIZE_RUNTIME": "1",
             },
             "verbose": True,
         },
@@ -973,6 +977,9 @@ def test_auto_run_routes_inside_container_and_maps_catalog(tmp_path: Path, monke
 
 def test_auto_run_verbose_passes_verbose_flag_to_container_exec(tmp_path: Path, monkeypatch, capsys) -> None:
     monkeypatch.chdir(tmp_path)
+    _write_task(tmp_path / "tasks/alpha-run")
+    monkeypatch.setattr(bench_cli, "_prepare_runner_for_run", lambda args: None)
+    monkeypatch.setattr(bench_cli, "_reset_runner_after_task", lambda args, task_id: None)
 
     calls: list[dict[str, object]] = []
 
@@ -993,8 +1000,8 @@ def test_auto_run_verbose_passes_verbose_flag_to_container_exec(tmp_path: Path, 
 
     monkeypatch.setattr("bench.cli.container_exec", fake_container_exec, raising=False)
 
-    assert main(["run", "--auto", "alpha-run", "--verbose"]) == 0
-    assert calls[1]["verbose"] is True
+    assert main(["run", "--auto", "alpha-run", "--verbose", "--tasks-root", str(tmp_path / "tasks")]) == 0
+    assert calls[0]["verbose"] is True
     assert capsys.readouterr().out == "full harness session\n"
 
 
@@ -1274,6 +1281,9 @@ def test_auto_run_propagates_synced_runtime_summary_into_run_path(tmp_path: Path
 
 
 def test_auto_run_inside_container_no_orchestra_disables_tools_default(tmp_path: Path, monkeypatch) -> None:
+    _write_task(tmp_path / "tasks/alpha-run")
+    monkeypatch.setattr(bench_cli, "_prepare_runner_for_run", lambda args: None)
+    monkeypatch.setattr(bench_cli, "_reset_runner_after_task", lambda args, task_id: None)
     args = SimpleNamespace(
         root=tmp_path,
         tasks_root=tmp_path / "tasks",
@@ -1291,14 +1301,6 @@ def test_auto_run_inside_container_no_orchestra_disables_tools_default(tmp_path:
     )
     seen: dict[str, object] = {}
 
-    def fake_sync_runtime_config_inside_container(*, run_id=None, orchestra_tools_enabled=None):  # type: ignore[no-untyped-def]
-        seen["sync"] = {"run_id": run_id, "orchestra_tools_enabled": orchestra_tools_enabled}
-        return {
-            "home_dir": f"{tmp_path}/.pi/home/{run_id}",
-            "pi_runtime_dir": f"{tmp_path}/.pi/home/{run_id}/.pi/agent",
-            "orchestra_runtime_dir": f"{tmp_path}/.pi/home/{run_id}/.pi/agent/orchestra",
-        }
-
     class _Completed:
         returncode = 0
         stdout = ""
@@ -1309,16 +1311,12 @@ def test_auto_run_inside_container_no_orchestra_disables_tools_default(tmp_path:
         seen["env"] = dict(kwargs["env"])
         return _Completed()
 
-    monkeypatch.setattr("bench.cli._sync_runtime_config_inside_container", fake_sync_runtime_config_inside_container, raising=False)
     monkeypatch.setattr("bench.cli.container_exec", fake_container_exec, raising=False)
 
     assert bench_cli._run_auto_inside_container(args) == 0
-    assert seen["sync"] == {"run_id": "run-1", "orchestra_tools_enabled": False}
     assert "--no-orchestra" in seen["command"]
     assert seen["env"]["BENCH_RUN_ID"] == "run-1"
-    assert seen["env"]["HOME"] == f"{tmp_path}/.pi/home/run-1"
-    assert seen["env"]["PI_CODING_AGENT_DIR"] == f"{tmp_path}/.pi/home/run-1/.pi/agent"
-    assert seen["env"]["PI_ORCHESTRA_RUNTIME_DIR"] == f"{tmp_path}/.pi/home/run-1/.pi/agent/orchestra"
+    assert seen["env"]["BENCH_INITIALIZE_RUNTIME"] == "1"
 
 
 def test_run_single_task_uses_pi_rpc_harness_for_orchestrated_pi_catalog(tmp_path: Path, monkeypatch) -> None:
@@ -1671,7 +1669,8 @@ def test_auto_suite_continues_serially_and_returns_failure_code_when_any_task_fa
 
     monkeypatch.setattr("bench.cli.run_and_grade", fake_run_and_grade, raising=False)
 
-    assert main(["run", "--auto", "smoke"]) == 1
+    args = bench_cli._parse_run_argv(["--auto", "smoke", "--root", str(tmp_path), "--tasks-root", str(task_root), "--catalog", str(catalog_path)])
+    assert bench_cli.cmd_run_suite(args) == 1
     output = capsys.readouterr().out
     assert "] auto suite: smoke (2 tasks)" in output
     assert "] auto: alpha-run" in output

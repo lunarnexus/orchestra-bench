@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import os
 import shlex
@@ -10,6 +11,7 @@ import shutil
 import sys
 import textwrap
 import time
+from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -50,6 +52,8 @@ from .result import HarnessResult, TaskResult, load_result, write_json_atomic
 from .runner import grade_run, prepare_run, run_and_grade
 from .runtime import (
     CONTAINER_NAME,
+    RuntimeEnvironment,
+    init_runtime,
     _now_run_id,
     _run_docker,
     container_exec,
@@ -929,20 +933,108 @@ def _auto_inner_argv(args: argparse.Namespace) -> list[str]:
     return inner_args
 
 
+@contextmanager
+def _runner_lock(root: Path | str, run_id: str, *, filename: str = "runner.lock"):
+    path = RepoPaths(Path(root)).artifacts_dir / filename
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            handle.seek(0)
+            owner = handle.read().strip()
+            raise RuntimeError(f"benchmark runner already active ({owner}); wait for it to finish") from None
+        handle.seek(0)
+        handle.truncate()
+        handle.write(f"run={run_id} pid={os.getpid()}\n")
+        handle.flush()
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
 def _run_auto_inside_container(args: argparse.Namespace):  # type: ignore[no-untyped-def]
     run_id = args.run_id or _now_run_id()
     args.run_id = run_id
-    sync_summary = _sync_runtime_config_inside_container(
-        run_id=run_id,
-        orchestra_tools_enabled=False if args.orchestra is False else None,
-    )
-    completed = container_exec(
-        ["python3", "-m", "bench.cli", *_auto_inner_argv(args)],
-        workdir=CONTAINER_ROOT,
-        env={CONTAINER_CONTEXT_ENV: "1", **_runtime_env_from_summary(sync_summary), "BENCH_RUN_ID": run_id},
-        verbose=True,
-    )
-    return _host_initiated_grading(args, run_id, completed.returncode)
+    with _runner_lock(args.root or Path.cwd(), run_id, filename="runner-launch.lock"):
+        return _run_auto_target_from_host(args)
+
+
+def _restart_runner(record_path: Path) -> None:
+    record: dict[str, Any] = {"container": CONTAINER_NAME, "restarted": False, "stop_timeout_seconds": 1}
+    try:
+        try:
+            record["processes_before_restart"] = _run_docker(["top", CONTAINER_NAME, "-eo", "pid,ppid,args"], timeout=10).stdout
+        except Exception as exc:
+            record["process_snapshot_error"] = str(exc)
+        started = time.monotonic()
+        _run_docker(["restart", "--timeout", "1", CONTAINER_NAME], timeout=30)
+        running = _run_docker(["inspect", "--format", "{{.State.Running}}", CONTAINER_NAME], timeout=10)
+        if running.stdout.strip() != "true":
+            raise RuntimeError("benchmark container did not restart successfully")
+        record["restart_seconds"] = time.monotonic() - started
+        record["restarted"] = True
+        _bench_log(f"runner restarted: {record['restart_seconds']:.2f}s", flush=True)
+    except BaseException as exc:
+        record["error"] = str(exc)
+        raise
+    finally:
+        record_path.parent.mkdir(parents=True, exist_ok=True)
+        record_path.write_text(_json_dump(record), encoding="utf-8")
+
+
+def _prepare_runner_for_run(args: argparse.Namespace) -> None:
+    # Check the container-held lock before resetting: a disconnected host may
+    # have left a live benchmark process owning it.
+    script = "from pathlib import Path\nimport fcntl\np=Path('/bench/artifacts/runner.lock')\np.parent.mkdir(parents=True,exist_ok=True)\nwith p.open('a+') as f:\n fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)\n"
+    check = container_exec(["python3", "-c", script], workdir=CONTAINER_ROOT, verbose=False, timeout=10)
+    if check.returncode != 0:
+        raise RuntimeError("benchmark runner already active or its lock could not be checked; refusing to restart")
+    root = RepoPaths(Path(args.root or Path.cwd()))
+    _restart_runner(root.artifacts_dir / "runner-resets" / args.run_id / "start.json")
+
+
+def _reset_runner_after_task(args: argparse.Namespace, task_id: str) -> None:
+    run = RepoPaths(Path(args.root or Path.cwd())).run(args.run_id, task_id)
+    _restart_runner(run.artifacts_dir / "container-reset.json")
+
+
+def _run_auto_target_from_host(args: argparse.Namespace) -> int:
+    args.run_id = args.run_id or _now_run_id()
+    target = _resolve_auto_target(args)
+    tasks = target if isinstance(target, list) else [target]
+    if getattr(args, "dry_run", False):
+        _print_json({"tasks": [_task_payload(task) for task in tasks], "dry_run": True})
+        return 0
+    _prepare_runner_for_run(args)
+    if isinstance(target, list):
+        _bench_log(f"auto suite: {args.task_id} ({len(tasks)} tasks)", flush=True)
+    codes = []
+    for index, task in enumerate(tasks):
+        task_args = argparse.Namespace(**vars(args))
+        task_args.task_id = task.task_id
+        snapshot_path = RepoPaths(Path(args.root or Path.cwd())).artifacts_dir / args.run_id / "runtime-config-sync.json"
+        try:
+            snapshot = json.loads(snapshot_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            snapshot = {}
+        env = {CONTAINER_CONTEXT_ENV: "1", "BENCH_RUN_ID": args.run_id}
+        if index > 0 and isinstance(snapshot, dict) and snapshot.get("run_id") == args.run_id:
+            env.update(_runtime_env_from_summary(snapshot))
+        else:
+            env["BENCH_INITIALIZE_RUNTIME"] = "1"
+        try:
+            completed = container_exec(
+                ["python3", "-m", "bench.cli", *_auto_inner_argv(task_args)],
+                workdir=CONTAINER_ROOT, env=env, verbose=True,
+            )
+        finally:
+            _reset_runner_after_task(args, task.task_id)
+        codes.append(_host_initiated_grading(task_args, args.run_id, completed.returncode, task_id=task.task_id))
+    if isinstance(target, list):
+        _bench_log(f"suite complete: passed={codes.count(0)} failed={len(codes) - codes.count(0)}", flush=True)
+    return 1 if any(codes) else 0
 
 
 def _stage_container_evaluator(run_id: str, task_id: str, evaluator_source: Path) -> Path:
@@ -990,7 +1082,7 @@ def _final_run_outcome(run_dir: Path) -> int:
     return 0 if payload.get("outcome") == "pass" else 1
 
 
-def _host_initiated_grading(args: argparse.Namespace, run_id: str, agent_rc: int) -> int:
+def _host_initiated_grading(args: argparse.Namespace, run_id: str, agent_rc: int, *, task_id: str | None = None) -> int:
     """Grade deferred runs from the host after the in-container agent phase.
 
     The container only ran the agent phase (defer_grading). For every run dir
@@ -1003,7 +1095,10 @@ def _host_initiated_grading(args: argparse.Namespace, run_id: str, agent_rc: int
     results_dir = root / "results"
     candidates = sorted(results_dir.glob(f"{run_id}-*")) if results_dir.is_dir() else []
     worst = int(agent_rc)
+    selected_task_id = task_id
     for entry in candidates:
+        if selected_task_id is not None and entry.name != f"{run_id}-{selected_task_id}":
+            continue
         marker = entry / "artifacts" / "agent-phase.json"
         if not marker.is_file():
             continue
@@ -1102,6 +1197,25 @@ def _run_single_task(
 
 
 def cmd_run(args: argparse.Namespace) -> int:
+    if (
+        args.auto
+        and _inside_container()
+        and not args.dry_run
+        and not getattr(args, "list", False)
+    ):
+        args.run_id = args.run_id or _now_run_id()
+        with _runner_lock(args.root or Path.cwd(), args.run_id):
+            if os.environ.get("BENCH_INITIALIZE_RUNTIME") == "1":
+                os.environ["BENCH_RUN_ID"] = args.run_id
+                if args.orchestra is False:
+                    os.environ["BENCH_ORCHESTRA_TOOLS_DEFAULT"] = "0"
+                summary = init_runtime(RuntimeEnvironment.from_env())
+                os.environ.update(_runtime_env_from_summary(summary))
+            return _cmd_run(args)
+    return _cmd_run(args)
+
+
+def _cmd_run(args: argparse.Namespace) -> int:
     argv = list(getattr(args, "argv", []))
     if getattr(args, "list", False):
         return _print_run_list(args)
@@ -1128,6 +1242,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         raise ValueError("a task, suite, or harness target is required")
     resolved_target = _resolve_auto_target(args)
     if isinstance(resolved_target, list):
+        if args.auto and _inside_container() and not args.dry_run:
+            raise ValueError("launch automatic suites from the host so the runner can restart between tasks")
         return cmd_run_suite(args, tasks=resolved_target)
 
     task = resolved_target
@@ -1158,6 +1274,9 @@ def cmd_run(args: argparse.Namespace) -> int:
             defer_grading=bool(getattr(args, "agent_phase", False)),
         )
         _print_auto_result(result)
+        if getattr(args, "agent_phase", False):
+            marker = RepoPaths(Path(args.root or Path.cwd())).run(args.run_id, task.task_id).artifacts_dir / "agent-phase.json"
+            return 0 if marker.is_file() and json.loads(marker.read_text()).get("ready_to_grade") else 1
         return 0 if result.outcome == "pass" else 1
 
     result = _run_single_task(args, task)
@@ -1253,17 +1372,21 @@ def cmd_run_suite(args: argparse.Namespace, tasks: list[Any] | None = None) -> i
 
 
 def cmd_run_all_suites(args: argparse.Namespace) -> int:
+    if _inside_container() and not args.dry_run:
+        raise ValueError("launch automatic suites from the host so the runner can restart between tasks")
     suites = list_suites(args.tasks_root)
     if not suites:
         raise ValueError("no suites found")
     _bench_log(f"auto all: {len(suites)} suites", flush=True)
     return_code = 0
-    for suite in suites:
-        suite_args = argparse.Namespace(**vars(args))
-        suite_args.task_id = suite
-        suite_code = _run_auto_inside_container(suite_args) if not _inside_container() else cmd_run_suite(suite_args)
-        if suite_code != 0:
-            return_code = 1
+    lock = _runner_lock(args.root or Path.cwd(), args.run_id or "all", filename="runner-launch.lock") if not _inside_container() else nullcontext()
+    with lock:
+        for suite in suites:
+            suite_args = argparse.Namespace(**vars(args))
+            suite_args.task_id = suite
+            suite_code = _run_auto_target_from_host(suite_args) if not _inside_container() else cmd_run_suite(suite_args)
+            if suite_code != 0:
+                return_code = 1
     _bench_log(f"all complete: suites={len(suites)} status={'pass' if return_code == 0 else 'fail'}", flush=True)
     return return_code
 
