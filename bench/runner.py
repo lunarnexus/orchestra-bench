@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import tempfile
 from dataclasses import asdict, dataclass, is_dataclass
 from datetime import datetime, timezone
@@ -21,7 +22,7 @@ from bench.provenance import build_run_metadata, orchestra_tools_executed_from_e
 from bench.result import EvaluationResult, HarnessResult, RunMeta, TaskResult, load_result, write_json_atomic
 from bench.runtime import load_runtime_config_summary
 from bench.tasks import TaskDefinition
-from bench.workspace import prepare_workspace
+from bench.workspace import prepare_workspace, workspace_dir
 
 extract_orchestra_metrics = None
 
@@ -352,6 +353,22 @@ def _make_request(
             "has responded, incorporate the results, and complete any required corrections first.\n"
             "While awaiting subagents, you may end your turn with an interim update. "
             "Do not emit BENCH_PARENT_DONE in that update; their return will resume the session.\n"
+            "\nApplication process cleanup (only for servers/workers you start directly):\n"
+            "Change directory on a separate line, launch the application directly, and capture $! immediately in the same shell.\n"
+            "Shell PID capture:\n```bash\n"
+            f"cd {shlex.quote(str(workspace_dir(prepared.run_paths)))} || exit 1\n"
+            "server_command >server.log 2>&1 &\n"
+            "SERVER_PID=$!\n```\n"
+            "Replace server_command with the application executable and arguments. "
+            "Avoid shell/npm wrappers; any launcher script must exec the application. "
+            "Do not background a compound command such as `cd ... && server_command &`; "
+            "$! can identify the shell instead of the server. "
+            "Do not capture a long-running server through `SERVER_PID=$(start_server)`. "
+            "Use bounded cleanup in a trap/finally, stop and wait for the recorded PID, "
+            "and verify that it exited before claiming cleanup succeeded. "
+            "A printed message or successful shell exit is not verification. "
+            "Tests that manage their own servers need no extra process cleanup; "
+            "leave Orchestra-managed subagents to Orchestra.\n"
         )
     return HarnessRequest(
         run_paths=prepared.run_paths,

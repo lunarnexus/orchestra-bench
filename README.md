@@ -63,6 +63,10 @@ Automatic task or suite run:
 
 Automatic targets accept substrings of task IDs or suite names: `./02-run --auto normal` selects the normal tasks. Exact task IDs and suite names take precedence; `all` runs every suite.
 
+Automatic runs acquire an exclusive runner lock before syncing runtime configuration. A second launch fails with the active run's ID instead of overlapping it. Runtime snapshots are stored per run under `artifacts/<run-id>/runtime-config-sync.json`.
+
+Launch automatic suites from the host. The host runs one task's agent phase at a time, restarts the existing runner container with a one-second stop timeout, then grades that task. Restarting clears orphaned servers while preserving installed dependencies, workspaces, and results. Reset failures stop the run before grading or advancing. Process snapshots and measured restart times are saved in each task's `artifacts/container-reset.json`; the initial clean-start reset is recorded under `artifacts/runner-resets/<run-id>/start.json`.
+
 `--verbose` is intended to stream more run detail. Current known issue: `--auto` output still needs operator UX cleanup so default mode shows brief milestones and verbose mode is proven with real public-command testing.
 
 ## Results
@@ -79,6 +83,8 @@ Single run:
 ```bash
 ./03-results run <run-id>
 ```
+
+Run details include recorded parent orchestration observations: accepted dispatches, `orch_status` calls by action, and a timestamped timeline with transcript file/line references. Completion markers list acknowledged job IDs without a recorded return; unidentified jobs or incomplete evidence produce `unknown`. These observations describe recorded events, not process liveness or a behavioral grade. Functionality scores are unchanged.
 
 Compare:
 

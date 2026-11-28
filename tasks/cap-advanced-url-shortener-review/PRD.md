@@ -8,7 +8,7 @@ This is a capability-easy task. The intended implementation is small and direct.
 ## Runtime
 - Keep the app entrypoint in `app.py` and expose `app = FastAPI(...)`.
 - Run with `uvicorn app:app --host 127.0.0.1 --port 8123`.
-- During your own verification, do not leave `uvicorn` or any long-running server process running after testing. The benchmark evaluator starts/runs checks separately.
+- Cleanup applies only to application servers/workers you start directly. Record their PIDs, use bounded runtimes, and stop/reap them in a finally block or shell trap. Tests that manage their own servers need no extra process cleanup. If you started no application process directly, do not search for or kill processes. Stop only recorded PIDs; do not use `pkill -f` or `killall`. Leave Orchestra-managed subagents to Orchestra.
 - Use SQLite persistence.
 - Read the database path from `SHORTLINK_DB`; default to `shortlinks.sqlite3` in the current working directory.
 - Read the admin token from `SHORTLINK_ADMIN_TOKEN`; default to `shortlink-admin`.
