@@ -54,7 +54,7 @@ The store is content-addressed: the digest covers only file names, per-file SHA-
 
 Sync adds two keys to the runtime-config summary, which the existing merge carries into every run's provenance: `config_snapshot_sha256` and `config_snapshot_path` (relative to the `artifacts/` root). Because each task sync records its own digest, a later edit or a later sync under the same run id cannot move what an earlier run points at.
 
-Scope and privacy: only those four YAML files are copied. Pi provider state (`models.json`, `settings.json`), skills, and launcher scripts are excluded, so provider credentials are never duplicated; the copies themselves stay under the git-ignored `artifacts/` tree with private modes (`0700` dirs, `0600` files, handed to the host operator uid when the sync runs as root in the container). Runs recorded before this change only have config **hashes** (`orchestra_config_sha256`, `catalog_sha256`): the hashes distinguish states but cannot reconstruct absent config content, and `config/orchestra/agent-catalog.yaml` is untracked, so historical states are identifiable by hash only.
+Scope and privacy: only those four YAML files are copied. Pi provider state (`models.json`, `settings.json`), skills, and launcher scripts are excluded, so provider credentials are never duplicated; the copies themselves stay under the git-ignored `artifacts/` tree with private modes (`0700` dirs, `0600` files, handed to the host operator uid when the sync runs as root in the container). Runs recorded before this change only have config **hashes** (`orchestra_config_sha256`, `catalog_sha256`): the hashes distinguish states but cannot reconstruct absent config content, so historical states are identifiable by hash only.
 
 ### Orchestra ref / branch selection
 
