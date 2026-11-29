@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -8,6 +9,11 @@ from pathlib import Path
 
 import pytest
 
+from bench.config_snapshot import (
+    CONFIG_SNAPSHOT_DIRNAME,
+    CONFIG_SNAPSHOT_FILES,
+    CONFIG_SNAPSHOT_MANIFEST_NAME,
+)
 from bench.runtime import (
     CONTAINER_NAME,
     DEFAULT_IMAGE_NAME,
@@ -30,6 +36,23 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 def _write_executable(path: Path, content: str) -> None:
     path.write_text(content)
     path.chmod(0o755)
+
+
+def _write_visible_task(task_dir: Path, *, task_id: str = "runtime-task") -> None:
+    task_dir.mkdir(parents=True, exist_ok=True)
+    (task_dir / "task.yaml").write_text(
+        f"task_id: {task_id}\n"
+        "description: runtime contract\n"
+        "family: smoke\n"
+        "batch: smoke\n"
+        "timeout_minutes: 5\n"
+        "evaluator: evaluate/run.sh\n"
+        "split: dev\n"
+    )
+    (task_dir / "PRD.md").write_text("prd\n")
+    (task_dir / "Prompt.md").write_text("prompt\n")
+    (task_dir / "fixture").mkdir(exist_ok=True)
+    (task_dir / "fixture" / "seed.txt").write_text("fixture\n")
 
 
 def test_static_runtime_contract_files_encode_thin_entrypoint_and_image_contract() -> None:
@@ -825,6 +848,173 @@ def test_init_runtime_persists_effective_overlay_summary_for_run_metadata(tmp_pa
         "opencode_config_sha256",
     ):
         assert record[key] == summary[key]
+
+
+SNAPSHOT_CATALOG_A = (
+    "default_role: builder\n"
+    "harness_configs:\n"
+    "  pi:\n"
+    "    harness: pi\n"
+    "    command: ['pi']\n"
+    "roles:\n"
+    "  builder:\n"
+    "    harness_config: pi\n"
+    "    model: example/model\n"
+    "    auto_verify: false\n"
+)
+SNAPSHOT_CATALOG_B = SNAPSHOT_CATALOG_A.replace("auto_verify: false", "auto_verify: true")
+
+
+def _snapshot_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[RuntimeEnvironment, Path]:
+    """Checkout defaults + local overlay + tools override wiring for snapshot tests."""
+    from bench.runtime import ORCHESTRA_DEFAULT_CONFIG_FILES
+
+    orchestra_home = tmp_path / "orchestra"
+    checkout = orchestra_home / "src"
+    checkout.mkdir(parents=True)
+    (checkout / "config.yaml").write_text("default_mode: 'on'\ndefault_timeout: 1500\n", encoding="utf-8")
+    (checkout / "harnesses.yaml").write_text("harnesses:\n  pi: {}\n", encoding="utf-8")
+    (checkout / "prompts.yaml").write_text("dispatch_ack: ok\n", encoding="utf-8")
+    (checkout / "agent-catalog.yaml").write_text("default_role: intern\n", encoding="utf-8")
+
+    orchestra_src = tmp_path / "orchestra-config"
+    pi_src = tmp_path / "pi-config"
+    skills = tmp_path / "skills"
+    extension_src = tmp_path / "orchestra-extension-src"
+    bin_dir = tmp_path / "bin"
+    for path in (orchestra_src, pi_src, skills, extension_src, bin_dir):
+        path.mkdir(parents=True)
+    (orchestra_src / "agent-catalog.yaml").write_text(SNAPSHOT_CATALOG_A, encoding="utf-8")
+    # Pi provider state must never enter a snapshot.
+    (pi_src / "models.json").write_text('{"providers": {"vllm": {"apiKey": "secret"}}}\n', encoding="utf-8")
+    (pi_src / "settings.json").write_text('{"enableInstallTelemetry": false}\n', encoding="utf-8")
+
+    _write_executable(
+        bin_dir / "orchestra",
+        "#!/usr/bin/env bash\nset -eu\nprintf '%s\\n' \"$*\" >> \"$ORCHESTRA_LOG\"\n",
+    )
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+    monkeypatch.setenv("ORCHESTRA_HOME", str(orchestra_home))
+    monkeypatch.setenv("ORCHESTRA_LOG", str(tmp_path / "orchestra.log"))
+    monkeypatch.delenv("BENCH_ORCHESTRA_REF", raising=False)
+    monkeypatch.delenv("BENCH_IN_CONTAINER", raising=False)
+    # Force the effective default_mode rewrite before the snapshot is taken.
+    monkeypatch.setenv("BENCH_ORCHESTRA_TOOLS_DEFAULT", "0")
+
+    home_dir = tmp_path / "home" / "20250101T010203"
+    pi_runtime = home_dir / ".pi" / "agent"
+    runtime = RuntimeEnvironment(
+        tasks_root=tmp_path / "tasks",
+        results_root=tmp_path / "results",
+        artifacts_root=tmp_path / "artifacts",
+        workspace_root=tmp_path / "workspace",
+        orchestra_config_src=orchestra_src,
+        lmstudio_config_src=pi_src / "lmstudio.json",
+        pi_config_src=pi_src,
+        pi_skills_src=skills,
+        orchestra_extension_src=extension_src,
+        home_dir=home_dir,
+        orchestra_runtime_dir=pi_runtime / "orchestra",
+        lmstudio_runtime_file=pi_runtime / "lmstudio.json",
+        hermes_runtime_dir=tmp_path / "hermes-runtime",
+        opencode_runtime_dir=tmp_path / "opencode-runtime",
+        run_id="20250101T010203",
+    )
+    assert set(ORCHESTRA_DEFAULT_CONFIG_FILES) == set(CONFIG_SNAPSHOT_FILES)
+    return runtime, orchestra_src
+
+
+def test_init_runtime_snapshots_effective_config_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    runtime, orchestra_src = _snapshot_fixture(tmp_path, monkeypatch)
+
+    summary = init_runtime(runtime)
+
+    digest = summary["config_snapshot_sha256"]
+    assert digest
+    assert summary["config_snapshot_path"] == f"{CONFIG_SNAPSHOT_DIRNAME}/{digest}"
+    snapshot = runtime.artifacts_root / CONFIG_SNAPSHOT_DIRNAME / str(digest)
+    manifest = json.loads((snapshot / CONFIG_SNAPSHOT_MANIFEST_NAME).read_text(encoding="utf-8"))
+    # Whole-file overlay precedence over checkout defaults; unpinned upstream files included.
+    assert (snapshot / "files" / "agent-catalog.yaml").read_text(encoding="utf-8") == SNAPSHOT_CATALOG_A
+    assert (snapshot / "files" / "harnesses.yaml").read_text(encoding="utf-8") == "harnesses:\n  pi: {}\n"
+    assert (snapshot / "files" / "prompts.yaml").read_text(encoding="utf-8") == "dispatch_ack: ok\n"
+    # Post-override bytes: the recorded config.yaml carries the forced default_mode.
+    effective_config = (runtime.orchestra_runtime_dir / "config.yaml").read_bytes()
+    assert (snapshot / "files" / "config.yaml").read_bytes() == effective_config
+    assert b"default_mode: 'off'" in effective_config
+    assert json.loads((runtime.artifacts_root / runtime.run_id / "runtime-config-sync.json").read_text())["config_snapshot_sha256"] == digest
+    # Manifest hashes match the stored bytes; no provider config or skills are copied.
+    for entry in manifest["files"]:
+        stored = (snapshot / entry["path"]).read_bytes()
+        assert entry["sha256"] == hashlib.sha256(stored).hexdigest()
+        assert entry["bytes"] == len(stored)
+    assert manifest["missing_files"] == []
+    stored_paths = sorted(path.relative_to(snapshot).as_posix() for path in snapshot.rglob("*") if path.is_file())
+    assert stored_paths == sorted(
+        ["manifest.json"] + [f"files/{name}" for name in sorted(CONFIG_SNAPSHOT_FILES)]
+    )
+    # Snapshots stay under the artifacts tree, never under results/.
+    assert not list((tmp_path / "results").rglob("*.yaml"))
+    assert not (tmp_path / "results" / CONFIG_SNAPSHOT_DIRNAME).exists()
+    # Private copies: only the run's own (host) user can read them.
+    assert oct((runtime.artifacts_root / CONFIG_SNAPSHOT_DIRNAME).stat().st_mode & 0o777) == "0o700"
+    assert oct((snapshot / "files" / "config.yaml").stat().st_mode & 0o777) == "0o600"
+    assert orchestra_src.is_dir()
+
+
+def test_later_sync_for_same_run_id_keeps_each_task_reference(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from bench.runner import prepare_run
+    from bench.tasks import load_task
+
+    runtime, orchestra_src = _snapshot_fixture(tmp_path, monkeypatch)
+    tasks_root = tmp_path / "tasks"
+    task_a = tasks_root / "runtime-task"
+    task_b = tasks_root / "runtime-task-b"
+    _write_visible_task(task_a)
+    _write_visible_task(task_b, task_id="runtime-task-b")
+    for task_dir in (task_a, task_b):
+        (task_dir / "evaluate").mkdir()
+        (task_dir / "evaluate" / "run.sh").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    task = load_task(task_a, tasks_root)
+    second_task = load_task(task_b, tasks_root)
+
+    first = init_runtime(runtime)
+    first_digest = first["config_snapshot_sha256"]
+    first_catalog = SNAPSHOT_CATALOG_A
+    prepared_first = prepare_run(
+        task,
+        root=tmp_path,
+        run_id=runtime.run_id,
+        catalog_path=orchestra_src / "agent-catalog.yaml",
+        runtime_snapshot=first,
+    )
+
+    # Operator edits the catalog between batches/tasks sharing one run id.
+    (orchestra_src / "agent-catalog.yaml").write_text(SNAPSHOT_CATALOG_B, encoding="utf-8")
+    second = init_runtime(runtime)
+    second_digest = second["config_snapshot_sha256"]
+    prepared_second = prepare_run(
+        second_task,
+        root=tmp_path,
+        run_id=runtime.run_id,
+        catalog_path=orchestra_src / "agent-catalog.yaml",
+        runtime_snapshot=second,
+    )
+
+    assert first_digest != second_digest
+    store = runtime.artifacts_root / CONFIG_SNAPSHOT_DIRNAME
+    assert (store / str(first_digest) / "files" / "agent-catalog.yaml").read_text(encoding="utf-8") == first_catalog
+    assert (store / str(second_digest) / "files" / "agent-catalog.yaml").read_text(encoding="utf-8") == SNAPSHOT_CATALOG_B
+    # The run-level sync record is overwritten per task; each run keeps its own reference.
+    latest = json.loads((runtime.artifacts_root / runtime.run_id / "runtime-config-sync.json").read_text())
+    assert latest["config_snapshot_sha256"] == second_digest
+    first_record = json.loads(prepared_first.run_paths.bench_run_json.read_text())
+    second_record = json.loads(prepared_second.run_paths.bench_run_json.read_text())
+    assert first_record["provenance"]["config_snapshot_sha256"] == first_digest
+    assert first_record["provenance"]["config_snapshot_path"] == f"{CONFIG_SNAPSHOT_DIRNAME}/{first_digest}"
+    assert second_record["provenance"]["config_snapshot_sha256"] == second_digest
 
 
 def test_cleanup_and_doctor_keep_runtime_separate_from_prepared_workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

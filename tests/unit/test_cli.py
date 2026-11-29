@@ -498,6 +498,56 @@ def test_run_known_task_opens_prompted_session_before_harness(tmp_path: Path, mo
     assert str(tmp_path / "results" / f"{run_id}-alpha-run" / "result.json") in output
 
 
+def test_task_session_records_config_snapshot_reference_before_harness(tmp_path: Path, monkeypatch) -> None:
+    task_root = tmp_path / "tasks"
+    _write_task(task_root / "alpha-run")
+    catalog_path = tmp_path / "config" / "orchestra" / "agent-catalog.yaml"
+    _write_catalog(catalog_path)
+    monkeypatch.chdir(tmp_path)
+
+    run_id = "20250101T010203"
+    digest = "a" * 64
+    snapshot_ref = {"config_snapshot_sha256": digest, "config_snapshot_path": f"_config-snapshots/{digest}"}
+    calls: list[dict[str, object]] = []
+    reference_before_harness: list[object] = []
+
+    class _Completed:
+        def __init__(self, command: list[str], env: dict[str, str] | None = None) -> None:
+            self.returncode = 0
+            self.stderr = ""
+            if list(command) == SYNC_COMMAND:
+                payload = json.loads(_sync_summary_payload(tmp_path, run_id))
+                payload.update(snapshot_ref)
+                self.stdout = json.dumps(payload) + "\n"
+            elif list(command) == ["python3", "-m", "bench.runtime", "prepare-workdir", "alpha-run"]:
+                self.stdout = f"/workspace/{run_id}-alpha-run\n"
+            elif list(command)[:2] == ["sh", "-lc"]:
+                self.stdout = ""
+            else:
+                # Harness launch: the run record must already carry this sync's snapshot.
+                record = json.loads((tmp_path / "results" / f"{run_id}-alpha-run" / ".bench_run.json").read_text())
+                reference_before_harness.append(record["provenance"]["config_snapshot_sha256"])
+                self.stdout = "pi output\n"
+
+    def fake_container_exec(command, **kwargs):  # type: ignore[no-untyped-def]
+        calls.append({"command": list(command), **kwargs})
+        return _Completed(list(command), kwargs.get("env"))
+
+    def fake_grade_run(task, run_paths, *, runner=None, prior_result=None):  # type: ignore[no-untyped-def]
+        return load_result(run_paths.result_json)
+
+    monkeypatch.setattr("bench.cli.container_exec", fake_container_exec, raising=False)
+    monkeypatch.setattr("bench.cli.grade_run", fake_grade_run)
+
+    assert main(["run", "--tasks-root", str(task_root), "--catalog", str(catalog_path), "--run-id", run_id, "pi", "alpha-run"]) == 0
+
+    assert calls[0]["command"] == list(SYNC_COMMAND)
+    assert reference_before_harness == [digest]
+    record = json.loads((tmp_path / "results" / f"{run_id}-alpha-run" / ".bench_run.json").read_text())
+    assert record["provenance"]["config_snapshot_sha256"] == digest
+    assert record["provenance"]["config_snapshot_path"] == f"_config-snapshots/{digest}"
+
+
 def test_run_task_session_skips_grading_and_copies_harness_failure_output(tmp_path: Path, monkeypatch, capsys) -> None:
     task_root = tmp_path / "tasks"
     _write_task(task_root / "alpha-run")

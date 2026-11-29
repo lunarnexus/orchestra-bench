@@ -18,6 +18,7 @@ from typing import Any, Callable, Mapping, Sequence
 
 import yaml
 
+from bench.config_snapshot import config_snapshot_root, publish_config_snapshot
 from bench.ownership import host_ownership_env
 from bench.paths import validate_task_id
 from bench.provenance import snapshot_aux_skills, snapshot_files, snapshot_orchestra_config
@@ -603,6 +604,9 @@ def sync_runtime_config(env: RuntimeEnvironment) -> dict[str, object]:
     _validate_orchestra_config(env)
 
     orchestra_snapshot = snapshot_orchestra_config(env.orchestra_runtime_dir)
+    # Copy the effective files (post overlay and post default_mode override) into
+    # the durable private store, and record the immutable reference for provenance.
+    config_snapshot = publish_config_snapshot(env.orchestra_runtime_dir, config_snapshot_root(env.artifacts_root))
     # When a ref is configured the extension must come from the same checkout
     # as the package (avoids a host-mounted branch mismatch).
     orchestra_extension_source = _require_orchestra_extension_source(
@@ -632,6 +636,7 @@ def sync_runtime_config(env: RuntimeEnvironment) -> dict[str, object]:
         "orchestra_extension_files": orchestra_extension_snapshot["files"],
         "orchestra_extension_sha256": orchestra_extension_snapshot["sha256"],
         **orchestra_snapshot,
+        **config_snapshot,
         "pi_config_dir": str(pi_target),
         "pi_config_files": pi_snapshot["files"],
         "pi_config_sha256": pi_snapshot["sha256"],
