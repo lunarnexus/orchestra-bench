@@ -33,7 +33,7 @@ The `scripts/` directory contains compatibility wrappers for the same commands.
 ./01-start
 ```
 
-Builds/recreates the benchmark container from the latest `orchestra2` branch and syncs runtime config for Pi/Orchestra and other harnesses.
+Builds/recreates the benchmark container from the latest `test` branch and syncs runtime config for Pi/Orchestra and other harnesses.
 
 Orchestra uses its repository defaults. Optionally place files under `config/orchestra/` to override them: the entire directory is copied recursively over the installed defaults, preserving file contents. You can override any files, including `agent-catalog.yaml`, `harnesses.yaml`, `config.yaml`, and `prompts.yaml`, or add supporting files. An empty directory uses defaults only.
 

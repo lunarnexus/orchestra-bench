@@ -193,14 +193,14 @@ def test_apply_orchestra_tools_override_enables_by_setting_default_mode_on(tmp_p
     assert data["default_timeout"] == 1500
 
 
-def test_default_orchestra_ref_is_orchestra2() -> None:
-    assert DEFAULT_ORCHESTRA_REF == "orchestra2"
+def test_default_orchestra_ref_is_test() -> None:
+    assert DEFAULT_ORCHESTRA_REF == "test"
 
 
-def test_orchestra_ref_in_container_defaults_to_orchestra2(monkeypatch) -> None:
+def test_orchestra_ref_in_container_defaults_to_test(monkeypatch) -> None:
     monkeypatch.delenv("BENCH_ORCHESTRA_REF", raising=False)
     monkeypatch.setenv("BENCH_IN_CONTAINER", "1")
-    assert _orchestra_ref() == "orchestra2"
+    assert _orchestra_ref() == "test"
 
 
 def test_orchestra_ref_unset_outside_container_is_none(monkeypatch) -> None:

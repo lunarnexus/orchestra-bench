@@ -24,7 +24,7 @@ RUN gem install --no-document sinatra sqlite3 rack-test minitest
 
 ARG SOURCE_PLUGIN_CACHE_BUST="manual"
 ARG ORCHESTRA_BENCH_VERSION="0+unknown"
-ARG ORCHESTRA_BRANCH="orchestra2"
+ARG ORCHESTRA_BRANCH="test"
 ENV ORCHESTRA_BENCH_VERSION=$ORCHESTRA_BENCH_VERSION
 
 # Clone the Orchestra checkout on an explicit branch. SOURCE_PLUGIN_CACHE_BUST

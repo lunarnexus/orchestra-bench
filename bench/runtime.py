@@ -52,9 +52,9 @@ RUNTIME_CONFIG_SYNC_FILENAME = "runtime-config-sync.json"
 PI_AGENT_STATE_SRC = Path("/root/.pi/agent")
 DEFAULT_ORCHESTRA_EXTENSION_SRC = Path("/opt/orchestra/src/extensions/pi/orchestra")
 # Default Orchestra branch used by in-container runtime sync when BENCH_ORCHESTRA_REF is unset.
-# The benchmark targets the `orchestra2` refactor branch; rebuilds and runtime sync always
+# The benchmark targets the `test` branch; rebuilds and runtime sync always
 # re-fetch the current branch tip (no revision pin).
-DEFAULT_ORCHESTRA_REF = "orchestra2"
+DEFAULT_ORCHESTRA_REF = "test"
 # Config files Orchestra ships as repo defaults at the checkout root. The benchmark
 # stages these first so per-file local overrides under config/orchestra take precedence.
 ORCHESTRA_DEFAULT_CONFIG_FILES = ("config.yaml", "harnesses.yaml", "agent-catalog.yaml", "prompts.yaml")
@@ -500,7 +500,7 @@ def _orchestra_ref() -> str | None:
     """Effective Orchestra ref.
 
     `BENCH_ORCHESTRA_REF` is an optional override; when unset, in-container
-    runtime sync defaults to the `orchestra2` branch. Outside the container (host
+    runtime sync defaults to the `test` branch. Outside the container (host
     tooling/tests) an unset override means no ref switch.
     """
     ref = (os.environ.get("BENCH_ORCHESTRA_REF") or "").strip()
@@ -536,7 +536,7 @@ def _git_ref_provenance(src: Path, requested_ref: str) -> dict[str, object]:
 def _apply_orchestra_ref() -> dict[str, object] | None:
     """Switch the in-container Orchestra checkout to the effective ref.
 
-    The ref is the `BENCH_ORCHESTRA_REF` override, or the default `orchestra2`
+    The ref is the `BENCH_ORCHESTRA_REF` override, or the default `test`
     branch when running in-container without an override. It fetches the current
     branch tip (no revision pin) so rebuilds and start-ups track the latest
     commit. Runs before the repo-default config staging so the package and the

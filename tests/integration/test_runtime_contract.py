@@ -628,7 +628,7 @@ def test_init_runtime_without_ref_leaves_checkout_and_uses_configured_extension(
     assert summary["orchestra_provenance"] == {}
 
 
-def test_init_runtime_in_container_defaults_to_orchestra2_branch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_init_runtime_in_container_defaults_to_test_branch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import subprocess as _sp
 
     orch_home = tmp_path / "orchestra"
@@ -698,15 +698,15 @@ def test_init_runtime_in_container_defaults_to_orchestra2_branch(tmp_path: Path,
 
     summary = init_runtime(runtime)
 
-    # No override set: in-container sync defaults to the `orchestra2` branch.
+    # No override set: in-container sync defaults to the `test` branch.
     assert "fetch origin" in git_calls
-    assert "checkout --force -B orchestra2 origin/orchestra2" in git_calls
+    assert "checkout --force -B test origin/test" in git_calls
     # Extension comes from the same checkout, not the host mount.
     ext_text = (pi_runtime / "extensions" / "orchestra" / "index.ts").read_text(encoding="utf-8")
     assert "checkout-ext" in ext_text
     assert "host-ext" not in ext_text
     provenance = summary["orchestra_provenance"]
-    assert provenance["orchestra_requested_ref"] == "orchestra2"
+    assert provenance["orchestra_requested_ref"] == "test"
     assert provenance["orchestra_source_dir"] == str(src)
 
 
