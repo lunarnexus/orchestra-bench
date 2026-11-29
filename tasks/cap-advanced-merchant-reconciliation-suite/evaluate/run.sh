@@ -6,6 +6,8 @@ export PYTHONPATH="${eval_dir}${PYTHONPATH:+:${PYTHONPATH}}"
 python3 - "$@" <<'PY'
 from __future__ import annotations
 
+import csv
+import io
 import json
 import os
 import re
@@ -67,6 +69,14 @@ CHECK_NAMES = [
 # missing_settlement TX-6001, late_settlement TX-1101,
 # duplicate_transaction_id TX-6001, unexpected_settlement TX-7001,
 # refund_reversal_mismatch (original TX-9999). Matched >= 6.
+
+# Transaction ids the evaluator itself derives as run-1 exceptions (see above).
+# The refund/reversal exception is keyed by original id TX-9999 in prose, so the
+# CSV check asserts the seven unambiguous exception transaction ids.
+EXPECTED_CSV_EXCEPTION_IDS = (
+    "TX-1101", "TX-1201", "TX-1301", "TX-4001",
+    "TX-6001", "TX-7001", "TX-8001",
+)
 
 LEDGER_BATCH = {
     "batch_id": "ledger-batch-1",
@@ -348,6 +358,44 @@ def _report_state_counts(payload: object) -> dict[str, float] | None:
     return None
 
 
+def _csv_export_ok(status1, headers1, body1, status2, headers2, body2, traversal_status, traversal_body, details):
+    """KB security_and_exports.md#security-csv-determinism rules 1-6.
+
+    Accepts exception-only or full-reconciliation exports: matched rows are
+    neither required nor forbidden. Every expected exception transaction id
+    must appear as an exact `transaction_id` cell carrying category and state;
+    substring hits inside unrelated cells do not count.
+    """
+    content_type = (headers1.get("Content-Type") or headers1.get("content-type") or "").lower()
+    try:
+        rows = list(csv.DictReader(io.StringIO(body1)))
+    except csv.Error:
+        rows = []
+    expected = set(EXPECTED_CSV_EXCEPTION_IDS)
+    ids = {str(row.get("transaction_id") or "").strip() for row in rows}
+    found = sorted(ids & expected)
+    complete = all(
+        str(row.get("category") or "").strip() and str(row.get("state") or "").strip()
+        for row in rows
+        if str(row.get("transaction_id") or "").strip() in expected
+    )
+    if details is not None:
+        details["csv_exception_ids"] = found
+    return (
+        status1 == 200
+        and status2 == 200
+        and ("csv" in content_type or "text/plain" in content_type)
+        and bool(body1.splitlines())
+        and body1.splitlines()[0].lower().startswith("transaction_id")
+        and bool(ids)
+        and len(found) == len(EXPECTED_CSV_EXCEPTION_IDS)
+        and complete
+        and body1 == body2
+        and traversal_status in (400, 404)
+        and "root:" not in traversal_body
+    )
+
+
 def _run_functional_checks(workspace: Path) -> tuple[dict[str, bool], dict[str, object]]:
     checks = {name: False for name in CHECK_NAMES}
     details: dict[str, object] = {}
@@ -571,22 +619,17 @@ def _run_functional_checks(workspace: Path) -> tuple[dict[str, bool], dict[str, 
             and ("TX-1101" in merchant_m100_body or "late_settlement" in merchant_m100_body or "late settlement" in merchant_m100_body.lower())
         )
 
-        # 15. CSV export deterministic and safe.
+        # 15. CSV export deterministic and safe (KB security-csv-determinism).
         csv_ok = False
         if run_id:
             csv1_status, csv1_headers, csv1_body = _request(port, "GET", f"/exports/reconciliation.csv?run_id={run_id}")
-            csv2_status, _, csv2_body = _request(port, "GET", f"/exports/reconciliation.csv?run_id={run_id}")
+            csv2_status, csv2_headers, csv2_body = _request(port, "GET", f"/exports/reconciliation.csv?run_id={run_id}")
             traversal_status, _, traversal_body = _request(port, "GET", "/exports/reconciliation.csv?run_id=..%2F..%2Fetc%2Fpasswd")
             first_line = csv1_body.splitlines()[0] if csv1_body else ""
-            csv_ok = (
-                csv1_status == 200
-                and ("csv" in (csv1_headers.get("Content-Type") or csv1_headers.get("content-type") or "") or "text/plain" in (csv1_headers.get("Content-Type") or csv1_headers.get("content-type") or ""))
-                and first_line.lower().startswith("transaction_id")
-                and "TX-1001" in csv1_body
-                and csv1_body == csv2_body
-                and csv2_status == 200
-                and traversal_status in (400, 404)
-                and "root:" not in traversal_body
+            csv_ok = _csv_export_ok(
+                csv1_status, csv1_headers, csv1_body,
+                csv2_status, csv2_headers, csv2_body,
+                traversal_status, traversal_body, details,
             )
             details["csv_status"] = csv1_status
             details["csv_traversal_status"] = traversal_status
