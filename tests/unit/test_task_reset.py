@@ -129,8 +129,13 @@ def test_grading_is_limited_to_current_task(tmp_path, monkeypatch):
         marker.parent.mkdir(parents=True)
         marker.write_text(json.dumps({"ready_to_grade": True}))
     graded = []
+
+    def fake_grade(run, task, **kw):
+        graded.append(task)
+        return 0
+
     monkeypatch.setattr(cli, "_stage_container_evaluator", lambda run, task, path: None)
-    monkeypatch.setattr(cli, "_grade_run_in_container", lambda run, task, **kw: graded.append(task))
+    monkeypatch.setattr(cli, "_grade_run_in_container", fake_grade)
     monkeypatch.setattr(cli, "_remove_container_evaluator", lambda *a: None)
     monkeypatch.setattr(cli, "_final_run_outcome", lambda path: 0)
     assert cli._host_initiated_grading(args(tmp_path), "run-1", 0, task_id="beta") == 0
@@ -159,5 +164,5 @@ def test_ready_agent_phase_has_success_exit_code_before_grading(tmp_path, monkey
     monkeypatch.setattr(cli, "_inside_container", lambda: True)
     monkeypatch.setattr(cli, "_resolve_auto_target", lambda a: SimpleNamespace(task_id="alpha"))
     monkeypatch.setattr(cli, "_run_single_task", lambda *a, **kw: SimpleNamespace(outcome="not_run"))
-    monkeypatch.setattr(cli, "_print_auto_result", lambda result: None)
+    monkeypatch.setattr(cli, "_print_auto_result", lambda result, **kw: None)
     assert cli._cmd_run(arguments) == 0

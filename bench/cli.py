@@ -227,10 +227,22 @@ def _auto_score_display(result: TaskResult) -> str:
     return "n/a"
 
 
-def _print_auto_result(result: TaskResult) -> None:
+def _print_auto_result(result: TaskResult, *, grading_deferred: bool = False, phase_reason: str = "") -> None:
+    """Print the concise operator-visible line for one automatic task phase.
+
+    Deferred (agent-phase) runs have no verdict yet: grading is initiated by the
+    host, so the line says grading is pending instead of reporting an interim
+    ``not_run`` outcome. A deferred phase that the runner refused to grade keeps
+    its reason and is never worded as a completion.
+    """
     details = result.details if isinstance(result.details, dict) else {}
-    score = _auto_score_display(result)
-    _bench_log(f"auto result: {result.task_id} -> {result.outcome} (score={score}, evaluator={result.evaluation.status})", flush=True)
+    if grading_deferred and phase_reason:
+        _bench_log(f"agent phase: {result.task_id} not graded ({phase_reason})", flush=True)
+    elif grading_deferred:
+        _bench_log(f"agent phase: {result.task_id} complete; grading pending on host", flush=True)
+    else:
+        score = _auto_score_display(result)
+        _bench_log(f"auto result: {result.task_id} -> {result.outcome} (score={score}, evaluator={result.evaluation.status})", flush=True)
     if result.harness.status != "ok" and result.harness.error:
         _bench_log(f"reason: {result.harness.error}", flush=True)
     provenance = details.get("provenance")
@@ -1073,6 +1085,42 @@ def _grade_run_in_container(run_id: str, task_id: str, *, verbose: bool = False)
     return int(completed.returncode)
 
 
+def _final_result_payload(run_dir: Path) -> dict[str, Any] | None:
+    """Read the result.json written by in-container grading, if any is readable."""
+    result_path = run_dir / "result.json"
+    if not result_path.is_file():
+        return None
+    try:
+        payload = json.loads(result_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def _print_graded_result(run_dir: Path, task_id: str, grade_rc: int) -> None:
+    """Print the final verdict after host-initiated grading.
+
+    The in-container ``grade`` output is captured unless --verbose, so this line
+    is the only place the verdict reaches the default host log. A failed grade
+    process never falls back to the stored result, which may predate grading.
+    """
+    if int(grade_rc) != 0:
+        _bench_log(f"graded: {task_id} -> grading_failed (score=n/a, evaluator=n/a)", flush=True)
+        return
+    payload = _final_result_payload(run_dir)
+    if payload is None:
+        _bench_log(f"graded: {task_id} -> no_result (score=n/a, evaluator=n/a)", flush=True)
+        return
+    score = str(payload.get("score_display") or "")
+    if not score:
+        numeric = payload.get("score_numeric")
+        score = f"{round(float(numeric)):.0f}/100" if isinstance(numeric, (int, float)) else "n/a"
+    evaluation = payload.get("evaluation")
+    evaluator = evaluation.get("status") if isinstance(evaluation, dict) else None
+    outcome = str(payload.get("outcome") or "unknown")
+    _bench_log(f"graded: {task_id} -> {outcome} (score={score}, evaluator={evaluator or 'n/a'})", flush=True)
+
+
 def _final_run_outcome(run_dir: Path) -> int:
     """Map the result.json written by in-container grading to a process exit code."""
     result_path = run_dir / "result.json"
@@ -1107,16 +1155,19 @@ def _host_initiated_grading(args: argparse.Namespace, run_id: str, agent_rc: int
         except json.JSONDecodeError:
             continue
         if not marker_payload.get("ready_to_grade"):
+            reason = marker_payload.get("reason") or "not ready"
+            _bench_log(f"grading skipped: {entry.name[len(run_id) + 1:]} (agent phase not ready: {reason})", flush=True)
             continue
         task_id = entry.name[len(run_id) + 1:]
         task = load_task(task_id, tasks_root)
         _bench_log(f"grading: {task_id}", flush=True)
         _stage_container_evaluator(run_id, task_id, task.evaluate_path)
         try:
-            _grade_run_in_container(run_id, task_id, verbose=bool(getattr(args, "verbose", False)))
+            grade_rc = _grade_run_in_container(run_id, task_id, verbose=bool(getattr(args, "verbose", False)))
         finally:
             _remove_container_evaluator(run_id, task_id)
-        worst = max(worst, _final_run_outcome(entry))
+        _print_graded_result(entry, task_id, grade_rc)
+        worst = max(worst, int(grade_rc), _final_run_outcome(entry))
     return worst
 
 
@@ -1196,6 +1247,22 @@ def _run_single_task(
     )
 
 
+def _read_agent_phase_marker(args: argparse.Namespace, run_id: str | None, task_id: str) -> tuple[bool, str]:
+    """Read the runner's agent-phase marker: may the host grade this run?"""
+    marker = RepoPaths(Path(args.root or Path.cwd())).run(run_id or "", task_id).artifacts_dir / "agent-phase.json"
+    if not marker.is_file():
+        return False, "no agent-phase marker"
+    try:
+        payload = json.loads(marker.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False, "unreadable agent-phase marker"
+    if not isinstance(payload, dict):
+        return False, "invalid agent-phase marker"
+    if not payload.get("ready_to_grade"):
+        return False, str(payload.get("reason") or "not ready")
+    return True, ""
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     if (
         args.auto
@@ -1267,16 +1334,18 @@ def _cmd_run(args: argparse.Namespace) -> int:
 
     if args.auto:
         _bench_log(f"auto: {task.task_id}", flush=True)
+        agent_phase = bool(getattr(args, "agent_phase", False))
         result = _run_single_task(
             args,
             task,
             stream_output=getattr(args, "verbose", False),
-            defer_grading=bool(getattr(args, "agent_phase", False)),
+            defer_grading=agent_phase,
         )
+        if agent_phase:
+            ready, reason = _read_agent_phase_marker(args, args.run_id, task.task_id)
+            _print_auto_result(result, grading_deferred=True, phase_reason=reason)
+            return 0 if ready else 1
         _print_auto_result(result)
-        if getattr(args, "agent_phase", False):
-            marker = RepoPaths(Path(args.root or Path.cwd())).run(args.run_id, task.task_id).artifacts_dir / "agent-phase.json"
-            return 0 if marker.is_file() and json.loads(marker.read_text()).get("ready_to_grade") else 1
         return 0 if result.outcome == "pass" else 1
 
     result = _run_single_task(args, task)
@@ -1352,6 +1421,7 @@ def cmd_run_suite(args: argparse.Namespace, tasks: list[Any] | None = None) -> i
         return 0
 
     catalog, resolved = _resolve_catalog_and_harness(args)
+    agent_phase = bool(getattr(args, "agent_phase", False))
     _bench_log(f"auto suite: {suite_name} ({len(resolved_tasks)} tasks)", flush=True)
     results = []
     for task in resolved_tasks:
@@ -1362,10 +1432,14 @@ def cmd_run_suite(args: argparse.Namespace, tasks: list[Any] | None = None) -> i
             catalog=catalog,
             resolved=resolved,
             stream_output=getattr(args, "verbose", False),
-            defer_grading=bool(getattr(args, "agent_phase", False)),
+            defer_grading=agent_phase,
         )
         results.append(result)
-        _print_auto_result(result)
+        if agent_phase:
+            ready, reason = _read_agent_phase_marker(args, args.run_id, task.task_id)
+            _print_auto_result(result, grading_deferred=True, phase_reason=reason)
+        else:
+            _print_auto_result(result)
     summary = _suite_summary_payload(suite_name, results)
     _bench_log(f"suite complete: passed={summary['passed']} failed={summary['failed']}", flush=True)
     return int(summary["return_code"])
