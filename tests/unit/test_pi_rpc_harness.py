@@ -711,9 +711,49 @@ def test_parent_doneish_requires_explicit_bench_sentinel() -> None:
 
     assert _text_is_doneish("Implementation complete and ready for grading.") is False
     assert _text_is_doneish("BENCH_PARENT_DONE") is True
-    assert _text_is_doneish("bench_parent_done") is True
-    assert _text_is_doneish("Bench Parent Done") is True
-    assert _text_is_doneish("bench-parent-done.") is True
+    assert _text_is_doneish("  BENCH_PARENT_DONE  \n") is True
+    assert _text_is_doneish("Work complete.\nBENCH_PARENT_DONE") is True
+
+
+def test_parent_doneish_rejects_mentioned_sentinel_and_variants() -> None:
+    from bench.harnesses.pi_rpc import _text_is_doneish
+
+    assert _text_is_doneish("Then emit `BENCH_PARENT_DONE` to finish.") is False
+    assert _text_is_doneish("`BENCH_PARENT_DONE`") is False
+    assert _text_is_doneish("BENCH_PARENT_DONE.") is False
+    assert _text_is_doneish("bench_parent_done") is False
+    assert _text_is_doneish("Bench Parent Done") is False
+    assert _text_is_doneish("bench-parent-done.") is False
+    assert _text_is_doneish("Example:\n```\nBENCH_PARENT_DONE\n```") is False
+    assert _text_is_doneish("> BENCH_PARENT_DONE") is False
+
+
+def test_parent_doneish_ignores_thinking_and_tool_output() -> None:
+    from bench.harnesses.pi_rpc import _parent_doneish_seen
+
+    events = [
+        {"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "delta": "BENCH_PARENT_DONE"}},
+        {"type": "tool_execution_end", "toolName": "bash", "isError": False,
+         "message": {"role": "toolResult", "content": [{"type": "text", "text": "BENCH_PARENT_DONE"}]}},
+        {"type": "message_end", "message": {"role": "assistant", "content": [
+            {"type": "thinking", "thinking": "BENCH_PARENT_DONE"},
+            {"type": "toolCall", "name": "bash", "arguments": {"command": "echo BENCH_PARENT_DONE"}},
+            {"type": "text", "text": "Waiting for the reviewer."},
+        ]}},
+    ]
+
+    assert _parent_doneish_seen(events) is False
+
+
+def test_parent_doneish_reassembles_split_streaming_sentinel() -> None:
+    from bench.harnesses.pi_rpc import _parent_doneish_seen
+
+    def deltas(*values):
+        return [{"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "delta": value}}
+                for value in values]
+
+    assert _parent_doneish_seen(deltas("Work is done.\nBENCH_PARENT", "_DONE\n")) is True
+    assert _parent_doneish_seen(deltas("Then say \"BENCH_PARENT", "_DONE\" when finished.")) is False
 
 
 def test_parent_doneish_before_later_dispatch_does_not_count_as_final_completion() -> None:
@@ -726,6 +766,20 @@ def test_parent_doneish_before_later_dispatch_does_not_count_as_final_completion
     ]
 
     assert _parent_doneish_seen(events) is False
+
+
+def test_parent_doneish_requires_standalone_sentinel_after_the_last_dispatch() -> None:
+    from bench.harnesses.pi_rpc import _parent_doneish_seen
+
+    dispatch = {"type": "tool_execution_end", "toolName": "orch_dispatch", "isError": False}
+    mention = {"type": "message_end", "message": {"role": "assistant", "content": [
+        {"type": "text", "text": "All work is complete, so I emitted `BENCH_PARENT_DONE`."}]}}
+    sentinel = {"type": "message_end", "message": {"role": "assistant", "content": [
+        {"type": "text", "text": "All work is complete.\nBENCH_PARENT_DONE"}]}}
+
+    assert _parent_doneish_seen([dispatch, mention]) is False
+    assert _parent_doneish_seen([dispatch, sentinel]) is True
+    assert _parent_doneish_seen([dispatch, sentinel, dispatch, mention]) is False
 
 
 def test_accepted_dispatch_count_is_monotonic_across_report_epochs() -> None:

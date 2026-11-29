@@ -49,11 +49,28 @@ def test_future_dispatch_does_not_make_an_earlier_completion_premature(tmp_path)
     "The final message must contain BENCH_PARENT_DONE.",
     "> BENCH_PARENT_DONE",
     "`BENCH_PARENT_DONE`",
+    "Now emit `BENCH_PARENT_DONE` on its own line.",
     "```text\nBENCH_PARENT_DONE\n```",
     "~~~\nBENCH_PARENT_DONE\n~~~",
+    "    ```\n    BENCH_PARENT_DONE\n    ```",
+    "BENCH_PARENT_DONE.",
+    "DONE BENCH_PARENT_DONE",
+    "bench_parent_done",
+    "Bench Parent Done",
+    "bench-parent-done",
 ])
 def test_quoted_sentinels_are_not_declarations(tmp_path, text):
     assert metric(tmp_path, saved_events()[:5] + [assistant(text)]) is None
+
+
+@pytest.mark.parametrize("text", [
+    "BENCH_PARENT_DONE",
+    "  BENCH_PARENT_DONE  ",
+    "Work complete.\nBENCH_PARENT_DONE",
+    "BENCH_PARENT_DONE\nWork complete.",
+])
+def test_standalone_sentinel_is_a_declaration(tmp_path, text):
+    assert metric(tmp_path, saved_events()[:5] + [assistant(text)]) is True
 
 
 def test_user_and_thinking_sentinels_are_not_declarations(tmp_path):

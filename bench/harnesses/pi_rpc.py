@@ -21,6 +21,7 @@ from typing import Any, Callable, Mapping, Protocol, Sequence, runtime_checkable
 
 from bench.harnesses.base import BaseHarness, HarnessRequest, LifecycleEvent
 from bench.harnesses.process import build_process_env
+from bench.completion import completion_declared_in_text
 from bench.workspace import workspace_dir
 from bench.result import HarnessResult
 
@@ -57,9 +58,6 @@ class JsonlEventFramer:
         if "type" not in event:
             event["type"] = "raw"
         return event
-
-
-_PARENT_DONE_SENTINEL_RE = re.compile(r"\bBENCH[ _-]?PARENT[ _-]?DONE\b", re.IGNORECASE)
 
 
 def _message_text(message: dict[str, Any]) -> str:
@@ -163,7 +161,8 @@ def _assistant_text_from_events(events: Sequence[dict[str, Any]]) -> str:
 
 
 def _text_is_doneish(text: str) -> bool:
-    return bool(_PARENT_DONE_SENTINEL_RE.search(str(text or "")))
+    """Standalone sentinel line in visible prose; see bench.completion."""
+    return completion_declared_in_text(text)
 
 
 def _parent_doneish_seen(events: Sequence[dict[str, Any]]) -> bool:

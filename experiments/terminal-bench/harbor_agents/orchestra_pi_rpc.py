@@ -26,6 +26,7 @@ _BENCH_SOURCE = Path(__file__).resolve().parent.parent.parent.parent
 _BENCH_MODULES = (
     "bench/__init__.py",
     "bench/paths.py",
+    "bench/completion.py",
     "bench/ownership.py",
     "bench/result.py",
     "bench/tasks.py",

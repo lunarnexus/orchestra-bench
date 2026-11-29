@@ -12,6 +12,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
+from bench.completion import completion_declared, visible_assistant_text
+
 from .session_debug import classify_session
 
 _RETURN_HEADER_RE = re.compile(r"^Orchestra return \([^)]+\):\s*$", re.MULTILINE)
@@ -157,35 +159,12 @@ def _orchestra_summary_events(
 
 def _parent_output(message: dict[str, Any]) -> str:
     """Visible assistant prose, excluding thinking, code blocks and quotations."""
-    if message.get("role") != "assistant":
-        return ""
-    content = message.get("content")
-    if isinstance(content, str):
-        text = content
-    elif isinstance(content, list):
-        text = "\n".join(
-            str(block.get("text") or "") for block in content
-            if isinstance(block, dict) and block.get("type") == "text"
-        )
-    else:
-        return ""
-    fence = ""
-    lines: list[str] = []
-    for raw_line in text.splitlines():
-        line = raw_line.strip()
-        if fence:
-            if line.startswith(fence):
-                fence = ""
-        elif line.startswith(("```", "~~~")):
-            fence = line[:3]
-        elif not line.startswith(">"):
-            lines.append(raw_line)
-    return "\n".join(lines)
+    return visible_assistant_text(message)
 
 
 def _completion_declared(message: dict[str, Any]) -> bool:
     """Only a standalone sentinel in visible parent output declares completion."""
-    return any(line.strip() == "BENCH_PARENT_DONE" for line in _parent_output(message).splitlines())
+    return completion_declared(message)
 
 
 def _dispatch_key(record: dict[str, str]) -> tuple[str, str, str]:
