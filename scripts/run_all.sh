@@ -1,10 +1,20 @@
 #!/bin/bash
 
-MODEL="lmstudio/llmfan46/qwen3.6-35b-a3b-uncensored-heretic-native-mtp-preserved"
-config/orchestra/set-enabled-role-models $MODEL
+#MODEL="lmstudio/llmfan46/qwen3.6-35b-a3b-uncensored-heretic-native-mtp-preserved"
+#config/orchestra/set-enabled-role-models $MODEL
 
-scripts/02-run --no-orchestra --auto all --notes "Batch101 no-orchestra"
-scripts/02-run --auto all --notes "Batch401"
+sed -i -E '/^  builder:/,/^  [^ ]/{s/^    auto_verify:.*/    auto_verify: false/;}' config/orchestra/agent-catalog.yaml
+
+scripts/02-run --no-orchestra --auto all --notes "Batch201 no-orchestra QFN auto_verify=false"
+scripts/02-run --auto all --notes "Batch201 QFN auto_verify=false"
+
+
+sed -i -E '/^  builder:/,/^  [^ ]/{s/^    auto_verify:.*/    auto_verify: true/;}' config/orchestra/agent-catalog.yaml
+
+scripts/02-run --no-orchestra --auto all --notes "Batch201 no-orchestra QFN auto_verify=true"
+scripts/02-run --auto all --notes "Batch201 QFN auto_verify=true"
+
+
 
 #MODEL="lmstudio/ornith-1.5-35b-a3b"
 #config/orchestra/set-enabled-role-models $MODEL
