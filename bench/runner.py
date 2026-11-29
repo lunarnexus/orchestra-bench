@@ -323,6 +323,24 @@ def _persist_orchestra_metrics(result: TaskResult, run_paths: RunPaths) -> dict[
     return metrics
 
 
+def _persist_model_identity(result: TaskResult, run_paths: RunPaths) -> None:
+    """Record the actual model in the canonical ``provenance.model`` before saving.
+
+    Runs whose requested model is the ``LOADED`` placeholder alias get the model
+    proven by the archived Pi session transcripts instead; unresolvable runs keep
+    an explicit label. Called at every result.json write point so grading a run
+    later cannot revert the canonical name.
+    """
+    from bench.model_identity import canonicalize_provenance_model
+
+    details = result.details if isinstance(result.details, dict) else {}
+    provenance = details.get("provenance")
+    if not isinstance(provenance, dict):
+        provenance = {}
+        details["provenance"] = provenance
+    canonicalize_provenance_model(provenance, run_paths.run_dir)
+
+
 def _make_request(
     prepared: PreparedRun,
     *,
@@ -533,6 +551,7 @@ def run_task(
     # failures and evaluator-not-run results) before result.json is written; the later
     # grade_run persistence re-derives from the same artifacts and overwrites idempotently.
     _persist_orchestra_metrics(result, prepared.run_paths)
+    _persist_model_identity(result, prepared.run_paths)
     write_json_atomic(prepared.run_paths.result_json, result)
     return result
 
@@ -562,6 +581,8 @@ def grade_run(
         result = _grade_run(task, run_paths, runner=runner)
     except EvaluationError as exc:
         failure = _failure_result_from_current(task, run_paths, exc)
+        # A failed grading pass must not leave (or restore) the LOADED alias label.
+        _persist_model_identity(failure, run_paths)
         write_json_atomic(run_paths.result_json, failure)
         return failure
 
@@ -569,6 +590,7 @@ def grade_run(
         result.run_meta.finished_at = _now_iso()
 
     _persist_orchestra_metrics(result, run_paths)
+    _persist_model_identity(result, run_paths)
 
     from bench.reporting.scoring import score_task_result
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -1281,3 +1282,164 @@ def test_load_runtime_config_summary_falls_back_to_results_root(tmp_path: Path, 
     monkeypatch.setenv("BENCH_ARTIFACTS", str(artifacts_root))
 
     assert load_runtime_config_summary() == legacy_overlay
+
+
+def _write_pi_session(run_dir: Path, models: list[str | None], name: str) -> None:
+    """Write a Pi session transcript carrying structured responseModel evidence."""
+    sessions = run_dir / "artifacts" / "pi-sessions"
+    sessions.mkdir(parents=True, exist_ok=True)
+    lines: list[str] = []
+    for model in models:
+        message: dict = {"role": "assistant", "content": [{"type": "text", "text": "ok"}]}
+        if model is not None:
+            message["responseModel"] = model
+        lines.append(json.dumps({"type": "message", "message": message}))
+    (sessions / name).write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+class _ModelEvidenceHarness:
+    """Records parent and child Pi sessions with distinct actual models."""
+
+    def __init__(self, parent_models: list[str | None], child_models: list[str | None] | None = None) -> None:
+        self.parent_models = parent_models
+        self.child_models = child_models
+
+    def run(self, request):  # type: ignore[no-untyped-def]
+        _write_pi_session(request.run_paths.run_dir, self.parent_models, "parent-session.jsonl")
+        if self.child_models is not None:
+            _write_pi_session(request.run_paths.run_dir, self.child_models, "orchestra-worker-child-1.jsonl")
+        request.artifacts.transcript_path.write_text("prompt seen\n", encoding="utf-8")
+        return HarnessResult(status="ok", exit_code=0, details={"steps": 1})
+
+
+def _loaded_alias_provenance() -> dict:
+    """Launch provenance as the local vllm config records it: the LOADED placeholder alias."""
+    return {"model": "vllm/LOADED", "agent": "fake-agent", "profile": "default", "env": {}, "orchestra": True}
+
+
+def _legacy_result(prepared, model: str) -> TaskResult:  # type: ignore[no-untyped-def]
+    return TaskResult(
+        run_meta=RunMeta(
+            run_id=prepared.run_paths.run_id,
+            task_id=prepared.task.task_id,
+            batch=prepared.task.batch,
+            started_at="2025-01-01T00:00:00+00:00",
+            finished_at="2025-01-01T00:10:00+00:00",
+        ),
+        harness=HarnessResult(status="ok", exit_code=0, details={}),
+        evaluation=EvaluationResult(status="ok"),
+        outcome="pass",
+        details={"provenance": {"model": model}},
+    )
+
+
+def test_run_task_persists_actual_model_in_canonical_model_field(tmp_path: Path) -> None:
+    task_dir = tmp_path / "tasks" / "alpha-run"
+    _write_task(task_dir)
+    task = load_task(task_dir, tmp_path / "tasks")
+    prepared = prepare_run(task, root=tmp_path, run_id="20250101T050001", provenance=_loaded_alias_provenance())
+
+    run_task(task, _ModelEvidenceHarness(["qwen3.8-27b-w4a16"], ["qwen-child-model"]), prepared=prepared)
+
+    raw = _raw_result_payload(prepared.run_paths.result_json)
+    provenance = raw["details"]["provenance"]
+    # Canonical field names the parent's actual model; child evidence never leaks into it.
+    assert provenance["model"] == "qwen3.8-27b-w4a16"
+    assert "qwen-child-model" not in provenance["model"]
+    # The extraction stays as diagnostic evidence, and the launch record keeps the requested alias.
+    assert provenance["actual_model"]["parent"] == "qwen3.8-27b-w4a16"
+    assert provenance["actual_model"]["children"] == {"orchestra-worker-child-1": "qwen-child-model"}
+    bench_run = json.loads(prepared.run_paths.bench_run_json.read_text(encoding="utf-8"))
+    assert bench_run["provenance"]["model"] == "vllm/LOADED"
+
+
+def test_run_task_keeps_alias_when_no_model_evidence_exists(tmp_path: Path) -> None:
+    task_dir = tmp_path / "tasks" / "alpha-run"
+    _write_task(task_dir)
+    task = load_task(task_dir, tmp_path / "tasks")
+    prepared = prepare_run(task, root=tmp_path, run_id="20250101T050002", provenance=_loaded_alias_provenance())
+
+    run_task(task, _SuccessHarness(), prepared=prepared)
+
+    raw = _raw_result_payload(prepared.run_paths.result_json)
+    # No transcripts means no evidence: never guess a model name.
+    assert raw["details"]["provenance"]["model"] == "vllm/LOADED"
+
+
+def test_run_task_records_explicit_unknown_when_sessions_lack_model_evidence(tmp_path: Path) -> None:
+    task_dir = tmp_path / "tasks" / "alpha-run"
+    _write_task(task_dir)
+    task = load_task(task_dir, tmp_path / "tasks")
+    prepared = prepare_run(task, root=tmp_path, run_id="20250101T050003", provenance=_loaded_alias_provenance())
+
+    run_task(task, _ModelEvidenceHarness([None, None]), prepared=prepared)
+
+    raw = _raw_result_payload(prepared.run_paths.result_json)
+    assert raw["details"]["provenance"]["model"] == "unknown"
+
+
+def test_run_and_grade_keeps_canonical_model_after_grading(tmp_path: Path) -> None:
+    task_dir = tmp_path / "tasks" / "alpha-run"
+    _write_task(task_dir)
+    task = load_task(task_dir, tmp_path / "tasks")
+    prepared = prepare_run(task, root=tmp_path, run_id="20250101T050004", provenance=_loaded_alias_provenance())
+
+    run_and_grade(
+        task,
+        _ModelEvidenceHarness(["qwen-parent-model"]),
+        prepared=prepared,
+        runner=_passing_evaluator_runner(),
+    )
+
+    raw = _raw_result_payload(prepared.run_paths.result_json)
+    # Grading re-persists the result and must not revert the canonical model name.
+    assert raw["details"]["provenance"]["model"] == "qwen-parent-model"
+    assert raw["score_numeric"] == 100.0
+
+
+def test_grade_run_corrects_legacy_alias_model_and_is_idempotent(tmp_path: Path) -> None:
+    task_dir = tmp_path / "tasks" / "alpha-run"
+    _write_task(task_dir)
+    task = load_task(task_dir, tmp_path / "tasks")
+    prepared = prepare_run(task, root=tmp_path, run_id="20250101T050005", provenance=_loaded_alias_provenance())
+    write_json_atomic(prepared.run_paths.result_json, _legacy_result(prepared, "vllm/LOADED"))
+    _write_pi_session(prepared.run_paths.run_dir, ["qwen-regrade-model"], "parent-session.jsonl")
+
+    grade_run(task, prepared.run_paths, runner=_passing_evaluator_runner())
+    first = _raw_result_payload(prepared.run_paths.result_json)["details"]["provenance"]["model"]
+    assert first == "qwen-regrade-model"
+
+    grade_run(task, prepared.run_paths, runner=_passing_evaluator_runner())
+    second = _raw_result_payload(prepared.run_paths.result_json)["details"]["provenance"]["model"]
+    assert second == "qwen-regrade-model"
+
+
+def test_grade_run_does_not_revert_canonical_model_without_sessions(tmp_path: Path) -> None:
+    task_dir = tmp_path / "tasks" / "alpha-run"
+    _write_task(task_dir)
+    task = load_task(task_dir, tmp_path / "tasks")
+    prepared = prepare_run(task, root=tmp_path, run_id="20250101T050006", provenance=_loaded_alias_provenance())
+    write_json_atomic(prepared.run_paths.result_json, _legacy_result(prepared, "qwen-durable-model"))
+
+    grade_run(task, prepared.run_paths, runner=_passing_evaluator_runner())
+
+    raw = _raw_result_payload(prepared.run_paths.result_json)
+    # Already-canonical names survive regrading even when transcripts are no longer on disk.
+    assert raw["details"]["provenance"]["model"] == "qwen-durable-model"
+
+
+def test_grade_run_records_canonical_model_even_when_grading_fails(tmp_path: Path) -> None:
+    task_dir = tmp_path / "tasks" / "alpha-run"
+    _write_task(task_dir)
+    task = load_task(task_dir, tmp_path / "tasks")
+    prepared = prepare_run(task, root=tmp_path, run_id="20250101T050007", provenance=_loaded_alias_provenance())
+    write_json_atomic(prepared.run_paths.result_json, _legacy_result(prepared, "vllm/LOADED"))
+    _write_pi_session(prepared.run_paths.run_dir, ["qwen-ungraded-model"], "parent-session.jsonl")
+    # Grading cannot run: the workspace is gone, so grade_run takes its failure write path.
+    shutil.rmtree(prepared.run_paths.run_dir / "workspace")
+
+    graded = grade_run(task, prepared.run_paths, runner=_passing_evaluator_runner())
+
+    raw = _raw_result_payload(prepared.run_paths.result_json)
+    assert graded.evaluation.status == "failed"
+    assert raw["details"]["provenance"]["model"] == "qwen-ungraded-model"

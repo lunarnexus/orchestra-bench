@@ -683,12 +683,18 @@ def _coerce_batch(result: TaskResult, provenance: dict[str, Any], tasks_dir: Pat
 
 
 def _coerce_model(result: TaskResult, provenance: dict[str, Any]) -> str:
-    if provenance.get("model"):
-        return str(provenance.get("model") or "")
+    """Return the canonical model recorded in the run result.
+
+    ``result.details.provenance.model`` is written after the run, so it wins over the
+    requested launch config recorded in ``.bench_run.json`` (which may still name the
+    ``LOADED`` placeholder alias).
+    """
     details = result.details if isinstance(result.details, dict) else {}
     inner = details.get("provenance")
     if isinstance(inner, dict) and inner.get("model"):
         return str(inner.get("model") or "")
+    if provenance.get("model"):
+        return str(provenance.get("model") or "")
     return ""
 
 
